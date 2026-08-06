@@ -231,6 +231,17 @@ class MessageCollector:
         """取得 Agent 目前的訂閱頻道 ID。"""
         return self._get_state(guild_id, agent_name).subscribed_channel_id
 
+    async def clear_pending(self, guild_id: str, agent_name: str) -> int:
+        """清除指定 Agent 尚未送入 queue 的暫存訊息。"""
+        async with self._lock:
+            state = self._get_state(guild_id, agent_name)
+            count = len(state.subscribed_messages) + sum(
+                activity.unread_count for activity in state.other_channels.values()
+            )
+            state.subscribed_messages.clear()
+            state.other_channels.clear()
+            return count
+
     def _build_activity(self, message: CollectedMessage) -> ChannelActivity:
         return ChannelActivity(
             channel_id=message.channel_id,

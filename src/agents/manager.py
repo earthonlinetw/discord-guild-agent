@@ -40,6 +40,7 @@ from src.database.repository import (
     TaskRepository,
     ToolCallRepository,
     ImageAnalysisRepository,
+    RuntimeControlRepository,
 )
 
 logger = structlog.get_logger(__name__)
@@ -83,6 +84,7 @@ class AgentManager:
         self._task_repo: TaskRepository | None = None
         self._tool_call_repo: ToolCallRepository | None = None
         self._image_repo: ImageAnalysisRepository | None = None
+        self._runtime_control_repo: RuntimeControlRepository | None = None
 
         # Agent 實例
         self._agents: dict[str, Agent] = {}
@@ -166,6 +168,7 @@ class AgentManager:
         self._task_repo = TaskRepository(p)
         self._tool_call_repo = ToolCallRepository(p)
         self._image_repo = ImageAnalysisRepository(p)
+        self._runtime_control_repo = RuntimeControlRepository(p)
 
     async def _create_agent(self, config: AgentConfig) -> None:
         """建立單一 Agent 實例。"""
@@ -221,6 +224,7 @@ class AgentManager:
             summary_repo=self._summary_repo,
             memory_repo=self._memory_repo,
             tool_call_repo=self._tool_call_repo,
+            runtime_control_repo=self._runtime_control_repo,
         )
 
         # 註冊 Discord 事件
@@ -436,6 +440,7 @@ class AgentManager:
     def _register_bot_events(self, bot: discord.Client, agent: Agent) -> None:
         """為 Bot 實例註冊 Discord 事件處理。"""
         log = logger.bind(agent=agent.name)
+        commands_synced = False
 
         def _is_guild_event_bot() -> bool:
             return (
@@ -525,11 +530,29 @@ class AgentManager:
 
         @bot.event
         async def on_ready() -> None:
+            nonlocal commands_synced
             log.info(
                 "bot.ready",
                 user=str(bot.user),
                 guilds=len(bot.guilds),
             )
+            if not commands_synced:
+                command_tree = getattr(bot, "_command_tree", None)
+                if command_tree is not None:
+                    try:
+                        synced_commands = await command_tree.sync()
+                    except Exception as exc:
+                        log.error(
+                            "bot.commands_sync_failed",
+                            error=str(exc),
+                            exc_info=True,
+                        )
+                    else:
+                        commands_synced = True
+                        log.info(
+                            "bot.commands_synced",
+                            commands=len(synced_commands),
+                        )
             # 更新伺服器記憶
             for guild in bot.guilds:
                 self._ensure_default_subscription(bot, agent.name, guild)
@@ -906,6 +929,50 @@ class AgentManager:
     def get_all_agents(self) -> list[Agent]:
         """取得所有 Agent。"""
         return list(self._agents.values())
+
+    def get_agent_for_bot(self, bot: discord.Client) -> Agent | None:
+        """取得指定 Discord Client 所屬的 Agent。"""
+        for name, candidate in self._bots.items():
+            if candidate is bot:
+                return self._agents.get(name)
+        return None
+
+    def get_agent_subscription(self, guild_id: str, agent_name: str) -> str:
+        """取得 Agent 在 Guild 中目前使用的上下文頻道。"""
+        if self._message_collector is None:
+            return ""
+        return self._message_collector.get_subscription(guild_id, agent_name)
+
+    async def clear_agent_context(
+        self,
+        guild_id: str,
+        agent_name: str,
+        fallback_channel_id: str,
+    ) -> tuple[str, int, int]:
+        """清除 Agent 的訂閱頻道上下文與尚未入列的收集內容。"""
+        agent = self._agents.get(agent_name)
+        if agent is None:
+            raise LookupError(f"Agent '{agent_name}' 不存在")
+
+        cancelled_count = await self.stop_agent_tasks(guild_id, agent_name)
+        channel_id = self.get_agent_subscription(guild_id, agent_name)
+        if not channel_id:
+            channel_id = fallback_channel_id
+
+        pending_count = 0
+        if self._message_collector is not None:
+            pending_count = await self._message_collector.clear_pending(
+                guild_id,
+                agent_name,
+            )
+        await agent.clear_context(guild_id, channel_id)
+        return channel_id, pending_count, cancelled_count
+
+    async def stop_agent_tasks(self, guild_id: str, agent_name: str) -> int:
+        """強制停止 Agent 在 Guild 中執行中與排隊中的工作。"""
+        if self._task_queue is None:
+            return 0
+        return await self._task_queue.cancel_agent_tasks(guild_id, agent_name)
 
     def set_council(self, council: Any) -> None:
         """注入 Council 系統，供 start_council tool 使用。"""

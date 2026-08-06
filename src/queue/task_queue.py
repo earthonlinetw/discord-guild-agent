@@ -198,6 +198,9 @@ class TaskQueue:
         # 運行控制
         self._running = False
         self._worker_tasks: list[asyncio.Task[None]] = []
+        self._known_tasks: dict[str, Task] = {}
+        self._active_tasks: dict[str, asyncio.Task[None]] = {}
+        self._cancelled_task_ids: set[str] = set()
 
     # ---- Handler 註冊 ----
 
@@ -226,6 +229,7 @@ class TaskQueue:
             任務 ID。
         """
         task.status = TaskStatus.QUEUED
+        self._known_tasks[task.id] = task
 
         # 從 payload 中分離不可序列化的 _batch，存入記憶體暫存
         batch_obj = task.payload.pop("_batch", None)
@@ -268,6 +272,9 @@ class TaskQueue:
 
     async def enqueue_retry(self, task: Task) -> None:
         """將任務加入 Retry 佇列。"""
+        if task.id in self._cancelled_task_ids:
+            return
+
         task.retry_count += 1
         task.status = TaskStatus.RETRY
 
@@ -299,6 +306,13 @@ class TaskQueue:
         """
         guild_id = task.guild_id
         agent_name = task.agent_name
+
+        if task.id in self._cancelled_task_ids:
+            task.status = TaskStatus.CANCELLED
+            self.remove_batch(task.id)
+            self._known_tasks.pop(task.id, None)
+            self._cancelled_task_ids.discard(task.id)
+            return
 
         # 先鎖 guild，再鎖 agent/guild，避免同 guild 內跨 agent 與同 agent 任務互相打架。
         guild_lock = self._guild_locks.get_lock(guild_id)
@@ -337,6 +351,16 @@ class TaskQueue:
                     task.status = TaskStatus.COMPLETED
                     logger.info("queue.completed", task_id=task.id)
 
+                except asyncio.CancelledError:
+                    task.status = TaskStatus.CANCELLED
+                    if task.db_id:
+                        await self._repo.update_status(
+                            task.db_id,
+                            TaskStatus.CANCELLED,
+                            error_message="cancelled by operator",
+                        )
+                    logger.info("queue.cancelled", task_id=task.id)
+
                 except Exception as exc:
                     task.error_message = str(exc)
                     logger.error(
@@ -354,6 +378,10 @@ class TaskQueue:
                     await self.enqueue_retry(task)
                 finally:
                     self._agent_locks.clear_holder(guild_id, agent_name)
+                    if task.status in (TaskStatus.COMPLETED, TaskStatus.CANCELLED):
+                        self.remove_batch(task.id)
+                        self._known_tasks.pop(task.id, None)
+                        self._cancelled_task_ids.discard(task.id)
             self._guild_locks._holders.pop(guild_id, None)
 
     # ---- Worker ----
@@ -392,7 +420,15 @@ class TaskQueue:
 
                 if task:
                     # 限制並行數
-                    await self._process_task(task)
+                    processing_task = asyncio.create_task(
+                        self._process_task(task),
+                        name=f"queue-task-{task.id}",
+                    )
+                    self._active_tasks[task.id] = processing_task
+                    try:
+                        await processing_task
+                    finally:
+                        self._active_tasks.pop(task.id, None)
 
             except asyncio.CancelledError:
                 break
@@ -417,6 +453,7 @@ class TaskQueue:
             task.cancel()
         await asyncio.gather(*self._worker_tasks, return_exceptions=True)
         self._worker_tasks.clear()
+        self._active_tasks.clear()
         logger.info("queue.stopped")
 
     # ---- Batch 暫存 ----
@@ -438,6 +475,7 @@ class TaskQueue:
             "normal_queue_size": self._normal_queue.qsize(),
             "retry_queue_size": self._retry_queue.qsize(),
             "workers": len(self._worker_tasks),
+            "active_tasks": len(self._active_tasks),
             "running": self._running,
             "guild_locks": self._guild_locks.lock_holders,
             "agent_locks": self._agent_locks.lock_holders,
@@ -445,10 +483,64 @@ class TaskQueue:
 
     async def cancel_task(self, task_id: str) -> bool:
         """取消任務（用於 Human Override）。"""
-        # 由於佇列中的任務不易移除，我們標記 DB 狀態
-        # Worker 在處理前會檢查狀態
+        task = self._known_tasks.get(task_id)
+        if task is None:
+            return False
+
+        self._cancelled_task_ids.add(task_id)
+        task.status = TaskStatus.CANCELLED
+        if task.db_id:
+            await self._repo.update_status(
+                task.db_id,
+                TaskStatus.CANCELLED,
+                error_message="cancelled by operator",
+            )
+
+        active_task = self._active_tasks.get(task_id)
+        if active_task is not None and not active_task.done():
+            active_task.cancel()
+            await asyncio.gather(active_task, return_exceptions=True)
+
+        self.remove_batch(task_id)
         logger.info("queue.task_cancelled", task_id=task_id)
         return True
+
+    async def cancel_agent_tasks(self, guild_id: str, agent_name: str) -> int:
+        """取消指定 Guild 中某 Agent 的執行中與排隊任務。"""
+        matching_tasks = [
+            task
+            for task in self._known_tasks.values()
+            if task.guild_id == guild_id
+            and task.agent_name == agent_name
+            and task.status not in (TaskStatus.COMPLETED, TaskStatus.CANCELLED)
+        ]
+        active_tasks: list[asyncio.Task[None]] = []
+        for task in matching_tasks:
+            self._cancelled_task_ids.add(task.id)
+            task.status = TaskStatus.CANCELLED
+            self.remove_batch(task.id)
+            if task.db_id:
+                await self._repo.update_status(
+                    task.db_id,
+                    TaskStatus.CANCELLED,
+                    error_message="cancelled by operator",
+                )
+            active_task = self._active_tasks.get(task.id)
+            if active_task is not None and not active_task.done():
+                active_task.cancel()
+                active_tasks.append(active_task)
+
+        if active_tasks:
+            await asyncio.gather(*active_tasks, return_exceptions=True)
+
+        cancelled = len(matching_tasks)
+        logger.info(
+            "queue.agent_tasks_cancelled",
+            guild=guild_id,
+            agent=agent_name,
+            count=cancelled,
+        )
+        return cancelled
 
     # ---- Retry 排程 ----
 
@@ -471,6 +563,7 @@ class TaskQueue:
                 error_message=row.get("error_message", ""),
                 db_id=row["id"],
             )
+            self._known_tasks[task.id] = task
             queue_item = (-int(task.priority), task.id, task)
             await self._retry_queue.put(queue_item)
 

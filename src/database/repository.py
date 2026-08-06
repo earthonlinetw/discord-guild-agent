@@ -97,14 +97,18 @@ class MessageRepository:
         return cursor.rowcount  # type: ignore[return-value]
 
     async def get_recent(
-        self, guild_id: str, channel_id: str, limit: int = 50
+        self,
+        guild_id: str,
+        channel_id: str,
+        limit: int = 50,
+        after_id: int = 0,
     ) -> list[dict[str, Any]]:
         """取得頻道最近 N 筆訊息。"""
         return await self._db.fetchall(
             """SELECT * FROM messages
-               WHERE guild_id = ? AND channel_id = ?
+               WHERE guild_id = ? AND channel_id = ? AND id > ?
                ORDER BY created_at DESC LIMIT ?""",
-            (guild_id, channel_id, limit),
+            (guild_id, channel_id, after_id, limit),
         )
 
     async def get_unbatched(
@@ -167,14 +171,18 @@ class SummaryRepository:
         return cursor.lastrowid  # type: ignore[return-value]
 
     async def get_latest(
-        self, guild_id: str, channel_id: str, limit: int = 5
+        self,
+        guild_id: str,
+        channel_id: str,
+        limit: int = 5,
+        after_id: int = 0,
     ) -> list[dict[str, Any]]:
         """取得頻道最近 N 筆摘要。"""
         return await self._db.fetchall(
             """SELECT * FROM summaries
-               WHERE guild_id = ? AND channel_id = ?
+               WHERE guild_id = ? AND channel_id = ? AND id > ?
                ORDER BY created_at DESC LIMIT ?""",
-            (guild_id, channel_id, limit),
+            (guild_id, channel_id, after_id, limit),
         )
 
 
@@ -415,6 +423,122 @@ class TaskRepository:
             (status,),
         )
         return int(row["count"] if row else 0)
+
+
+# ============================================================
+# Runtime Control Repository
+# ============================================================
+
+
+class RuntimeControlRepository:
+    """保存每個 Guild / Agent 的執行設定與 context 清除位置。"""
+
+    DEFAULT_MAX_TOOL_TURNS = 6
+
+    def __init__(self, provider: ConnectionProvider) -> None:
+        self._db = provider
+
+    async def get_controls(self, guild_id: str, agent_name: str) -> dict[str, Any]:
+        row = await self._db.fetchone(
+            """SELECT max_tool_turns, verbose_tools
+               FROM agent_runtime_controls
+               WHERE guild_id=? AND agent_name=?""",
+            (guild_id, agent_name),
+        )
+        if row is None:
+            return {
+                "max_tool_turns": self.DEFAULT_MAX_TOOL_TURNS,
+                "verbose_tools": False,
+            }
+        return {
+            "max_tool_turns": int(row["max_tool_turns"]),
+            "verbose_tools": bool(row["verbose_tools"]),
+        }
+
+    async def set_max_tool_turns(
+        self,
+        guild_id: str,
+        agent_name: str,
+        max_tool_turns: int,
+    ) -> None:
+        await self._db.execute(
+            """INSERT INTO agent_runtime_controls
+               (guild_id, agent_name, max_tool_turns)
+               VALUES (?, ?, ?)
+               ON CONFLICT(guild_id, agent_name) DO UPDATE SET
+                   max_tool_turns=excluded.max_tool_turns,
+                   updated_at=datetime('now')""",
+            (guild_id, agent_name, max_tool_turns),
+        )
+
+    async def set_verbose_tools(
+        self,
+        guild_id: str,
+        agent_name: str,
+        enabled: bool,
+    ) -> None:
+        await self._db.execute(
+            """INSERT INTO agent_runtime_controls
+               (guild_id, agent_name, verbose_tools)
+               VALUES (?, ?, ?)
+               ON CONFLICT(guild_id, agent_name) DO UPDATE SET
+                   verbose_tools=excluded.verbose_tools,
+                   updated_at=datetime('now')""",
+            (guild_id, agent_name, int(enabled)),
+        )
+
+    async def mark_context_cleared(
+        self,
+        guild_id: str,
+        agent_name: str,
+        channel_id: str,
+    ) -> tuple[int, int]:
+        message_row = await self._db.fetchone(
+            """SELECT COALESCE(MAX(id), 0) AS cutoff_id FROM messages
+               WHERE guild_id=? AND channel_id=?""",
+            (guild_id, channel_id),
+        )
+        summary_row = await self._db.fetchone(
+            """SELECT COALESCE(MAX(id), 0) AS cutoff_id FROM summaries
+               WHERE guild_id=? AND channel_id=?""",
+            (guild_id, channel_id),
+        )
+        message_cutoff_id = int(message_row["cutoff_id"] if message_row else 0)
+        summary_cutoff_id = int(summary_row["cutoff_id"] if summary_row else 0)
+
+        await self._db.execute(
+            """INSERT INTO context_clear_cutoffs
+               (guild_id, agent_name, channel_id, message_cutoff_id, summary_cutoff_id)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(guild_id, agent_name, channel_id) DO UPDATE SET
+                   message_cutoff_id=excluded.message_cutoff_id,
+                   summary_cutoff_id=excluded.summary_cutoff_id,
+                   cleared_at=datetime('now')""",
+            (
+                guild_id,
+                agent_name,
+                channel_id,
+                message_cutoff_id,
+                summary_cutoff_id,
+            ),
+        )
+        return message_cutoff_id, summary_cutoff_id
+
+    async def get_context_cutoffs(
+        self,
+        guild_id: str,
+        agent_name: str,
+        channel_id: str,
+    ) -> tuple[int, int]:
+        row = await self._db.fetchone(
+            """SELECT message_cutoff_id, summary_cutoff_id
+               FROM context_clear_cutoffs
+               WHERE guild_id=? AND agent_name=? AND channel_id=?""",
+            (guild_id, agent_name, channel_id),
+        )
+        if row is None:
+            return 0, 0
+        return int(row["message_cutoff_id"]), int(row["summary_cutoff_id"])
 
 
 # ============================================================

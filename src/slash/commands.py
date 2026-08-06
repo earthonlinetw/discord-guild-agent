@@ -6,6 +6,10 @@
 - /tasks: 查看任務狀態
 - /logs: 查看操作日誌
 - /agent-status: 查看 Agent 狀態
+- /stop: 強制停止目前 Agent 的工作（P8）
+- /max-tool-calling-rounds: 設定最大工具回合（P8）
+- /verbose: 顯示工具執行進度（P8）
+- /clear: 清空目前 Agent 的上下文（P8）
 - /reload-config: 重新載入設定（管理員）
 """
 
@@ -29,6 +33,7 @@ from src.database.repository import (
 )
 
 logger = structlog.get_logger(__name__)
+P8_ADMINISTRATOR_PERMISSION = discord.Permissions(administrator=True).value
 
 # Type alias
 CommandHandler = Callable[..., Coroutine[Any, Any, None]]
@@ -70,6 +75,7 @@ class CommandRegistry:
         _register_task_commands(tree, bot, self)
         _register_log_commands(tree, bot, self)
         _register_agent_commands(tree, bot, self)
+        _register_runtime_control_commands(tree, bot, self)
         _register_admin_commands(tree, bot, self)
 
         logger.info("slash_commands.registered")
@@ -395,6 +401,143 @@ def _register_agent_commands(
             )
 
         await interaction.followup.send(embed=embed, ephemeral=True)
+
+
+# ============================================================
+# Runtime Control Commands
+# ============================================================
+
+
+def _has_p8_permission(interaction: discord.Interaction) -> bool:
+    """確認操作者具有 Discord Administrator 權限位元 8。"""
+    member = interaction.user
+    if not isinstance(member, discord.Member):
+        return False
+    return bool(member.guild_permissions.value & P8_ADMINISTRATOR_PERMISSION)
+
+
+async def _resolve_control_agent(
+    interaction: discord.Interaction,
+    bot: discord.Client,
+    registry: CommandRegistry,
+) -> tuple[str, str] | None:
+    """驗證 P8 與 Guild，並回傳 (guild_id, agent_name)。"""
+    if not _has_p8_permission(interaction):
+        await interaction.response.send_message(
+            "你需要 Administrator（permission 8）權限才能使用這個指令。",
+            ephemeral=True,
+        )
+        return None
+    if interaction.guild_id is None:
+        await interaction.response.send_message(
+            "這個指令只能在伺服器內使用。",
+            ephemeral=True,
+        )
+        return None
+
+    agent = registry._manager.get_agent_for_bot(bot)
+    if agent is None:
+        await interaction.response.send_message(
+            "找不到這個 Bot 對應的 Agent。",
+            ephemeral=True,
+        )
+        return None
+    return str(interaction.guild_id), agent.name
+
+
+def _register_runtime_control_commands(
+    tree: app_commands.CommandTree,
+    bot: discord.Client,
+    registry: CommandRegistry,
+) -> None:
+    """註冊 P8 專用的 Agent 執行控制指令。"""
+
+    @tree.command(name="stop", description="強制停止此 Agent 目前與排隊中的工作")
+    @app_commands.default_permissions(administrator=True)
+    async def stop_command(interaction: discord.Interaction) -> None:
+        resolved = await _resolve_control_agent(interaction, bot, registry)
+        if resolved is None:
+            return
+        guild_id, agent_name = resolved
+        await interaction.response.defer(ephemeral=True)
+        cancelled = await registry._manager.stop_agent_tasks(guild_id, agent_name)
+        await interaction.followup.send(
+            f"已停止 `{agent_name}` 的 {cancelled} 個執行中或排隊工作。",
+            ephemeral=True,
+        )
+
+    @tree.command(
+        name="max-tool-calling-rounds",
+        description="設定此 Agent 單次回應的最大工具呼叫回合",
+    )
+    @app_commands.describe(rounds="最大工具回合，範圍 1 到 25")
+    @app_commands.default_permissions(administrator=True)
+    async def max_tool_calling_rounds_command(
+        interaction: discord.Interaction,
+        rounds: int,
+    ) -> None:
+        resolved = await _resolve_control_agent(interaction, bot, registry)
+        if resolved is None:
+            return
+        if not 1 <= rounds <= 25:
+            await interaction.response.send_message(
+                "最大工具回合必須介於 1 到 25。",
+                ephemeral=True,
+            )
+            return
+
+        guild_id, agent_name = resolved
+        agent = registry._manager.get_agent(agent_name)
+        if agent is None:
+            await interaction.response.send_message("找不到 Agent。", ephemeral=True)
+            return
+        await agent.set_max_tool_turns(guild_id, rounds)
+        await interaction.response.send_message(
+            f"`{agent_name}` 的最大工具回合已設為 {rounds}。",
+            ephemeral=True,
+        )
+
+    @tree.command(name="verbose", description="切換此 Agent 的工具執行進度顯示")
+    @app_commands.describe(enabled="是否在頻道顯示正在使用的工具")
+    @app_commands.default_permissions(administrator=True)
+    async def verbose_command(
+        interaction: discord.Interaction,
+        enabled: bool,
+    ) -> None:
+        resolved = await _resolve_control_agent(interaction, bot, registry)
+        if resolved is None:
+            return
+        guild_id, agent_name = resolved
+        agent = registry._manager.get_agent(agent_name)
+        if agent is None:
+            await interaction.response.send_message("找不到 Agent。", ephemeral=True)
+            return
+        await agent.set_verbose_tools(guild_id, enabled)
+        await interaction.response.send_message(
+            f"`{agent_name}` 的工具進度顯示已{'開啟' if enabled else '關閉'}。",
+            ephemeral=True,
+        )
+
+    @tree.command(name="clear", description="清空此 Agent 目前訂閱頻道的上下文")
+    @app_commands.default_permissions(administrator=True)
+    async def clear_command(interaction: discord.Interaction) -> None:
+        resolved = await _resolve_control_agent(interaction, bot, registry)
+        if resolved is None:
+            return
+        guild_id, agent_name = resolved
+        await interaction.response.defer(ephemeral=True)
+        channel_id, pending_count, cancelled_count = (
+            await registry._manager.clear_agent_context(
+                guild_id,
+                agent_name,
+                str(interaction.channel_id or ""),
+            )
+        )
+        await interaction.followup.send(
+            f"已清空 `{agent_name}` 在 <#{channel_id}> 的上下文"
+            f"，移除 {pending_count} 則暫存訊息，並取消 {cancelled_count} 個舊工作。",
+            ephemeral=True,
+        )
 
 
 # ============================================================

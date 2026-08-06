@@ -44,6 +44,7 @@ class SummaryService:
         guild_id: str,
         channel_id: str,
         agent_name: str = "",
+        after_message_id: int = 0,
     ) -> str | None:
         """對頻道舊訊息產生摘要。
 
@@ -58,12 +59,18 @@ class SummaryService:
             guild_id: 伺服器 ID。
             channel_id: 頻道 ID。
             agent_name: 執行的 Agent 名稱。
+            after_message_id: 只摘要此資料列 ID 之後的訊息。
 
         Returns:
             摘要文字，若無訊息可摘要則 None。
         """
         # 取得舊訊息
-        messages = await self._msg_repo.get_recent(guild_id, channel_id, limit=50)
+        messages = await self._msg_repo.get_recent(
+            guild_id,
+            channel_id,
+            limit=50,
+            after_id=after_message_id,
+        )
         if not messages:
             logger.debug("summary.no_messages", guild=guild_id, channel=channel_id)
             return None

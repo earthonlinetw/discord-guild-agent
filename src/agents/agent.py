@@ -33,6 +33,7 @@ from src.database.repository import (
     SummaryRepository,
     MemoryRepository,
     ToolCallRepository,
+    RuntimeControlRepository,
 )
 
 logger = structlog.get_logger(__name__)
@@ -168,6 +169,7 @@ class Agent:
         summary_repo: SummaryRepository,
         memory_repo: MemoryRepository,
         tool_call_repo: ToolCallRepository,
+        runtime_control_repo: RuntimeControlRepository,
     ) -> None:
         """初始化 Agent。
 
@@ -199,6 +201,7 @@ class Agent:
         self._summary_repo = summary_repo
         self._memory_repo = memory_repo
         self._tool_call_repo = tool_call_repo
+        self._runtime_controls = runtime_control_repo
 
         # 建構人格
         self._persona = AgentPersona(
@@ -212,14 +215,6 @@ class Agent:
 
         self._log = logger.bind(agent=config.name)
         self._recent_tool_calls: dict[str, float] = {}
-
-        # 資料庫查詢緩存（減少重複 I/O）
-        self._context_cache: dict[str, tuple[float, tuple[list, list, list]]] = {}
-        self._context_cache_ttl = 30  # 30秒緩存
-
-        # 權限查詢緩存（減少 Discord API 調用）
-        self._permission_cache: dict[str, tuple[float, str]] = {}
-        self._permission_cache_ttl = 300  # 5分鐘緩存
 
     # ---- 屬性 ----
 
@@ -242,6 +237,28 @@ class Agent:
     def context(self) -> ContextManager:
         """Context 管理器。"""
         return self._context
+
+    async def get_runtime_controls(self, guild_id: str) -> dict[str, Any]:
+        """取得此 Agent 在 Guild 中的執行設定。"""
+        return await self._runtime_controls.get_controls(guild_id, self.name)
+
+    async def set_max_tool_turns(self, guild_id: str, turns: int) -> None:
+        """設定此 Agent 在 Guild 中的最大工具回合。"""
+        await self._runtime_controls.set_max_tool_turns(guild_id, self.name, turns)
+
+    async def set_verbose_tools(self, guild_id: str, enabled: bool) -> None:
+        """設定是否在 Discord 顯示工具執行進度。"""
+        await self._runtime_controls.set_verbose_tools(guild_id, self.name, enabled)
+
+    async def clear_context(self, guild_id: str, channel_id: str) -> None:
+        """清除目前對話上下文，並持久化歷史載入 cutoff。"""
+        await self._runtime_controls.mark_context_cleared(
+            guild_id,
+            self.name,
+            channel_id,
+        )
+        self._context.clear()
+        self._context.add_system(self._persona.build_system_prompt())
 
     def _current_time_text(self) -> str:
         """回傳提供給 AI 的目前時間文字。"""
@@ -298,7 +315,13 @@ class Agent:
                 agent_name=self.name,
             )
             if response.tool_calls:
-                await self._execute_tool_calls(response, guild_id, log_channel_id)
+                controls = await self.get_runtime_controls(guild_id)
+                await self._execute_tool_calls(
+                    response,
+                    guild_id,
+                    log_channel_id,
+                    verbose_tools=bool(controls["verbose_tools"]),
+                )
             else:
                 self._log.info(
                     "agent.guild_event_no_tool",
@@ -388,8 +411,18 @@ class Agent:
 
             # 3. 檢查是否需要摘要
             if self._context.needs_summary():
+                message_cutoff_id, _ = (
+                    await self._runtime_controls.get_context_cutoffs(
+                        guild_id,
+                        self.name,
+                        channel_id,
+                    )
+                )
                 summary = await self._summary.summarize_channel(
-                    guild_id, channel_id, agent_name=self.name
+                    guild_id,
+                    channel_id,
+                    agent_name=self.name,
+                    after_message_id=message_cutoff_id,
                 )
                 if summary:
                     self._context.compress_with_summary(summary)
@@ -462,49 +495,32 @@ class Agent:
         channel_id: str,
         exclude_message_ids: set[str] | None = None,
     ) -> None:
-        """從資料庫重建 Context（帶緩存優化）。"""
-        cache_key = f"{guild_id}:{channel_id}"
-        now = time.time()
-
-        # 檢查緩存
-        if cache_key in self._context_cache:
-            cached_time, (cached_msgs, cached_summaries, cached_long_term) = self._context_cache[cache_key]
-            if now - cached_time < self._context_cache_ttl:
-                # 使用緩存，但排除當前訊息 ID
-                recent_msgs = list(cached_msgs)
-                if exclude_message_ids:
-                    recent_msgs = [
-                        msg for msg in recent_msgs
-                        if str(msg.get("message_id", "")) not in exclude_message_ids
-                    ]
-                summaries = cached_summaries
-                long_term = cached_long_term
-                self._log.debug("agent.context_cache_hit", key=cache_key)
-            else:
-                # 緩存過期，刪除並重新查詢
-                del self._context_cache[cache_key]
-                recent_msgs = await self._msg_repo.get_recent(guild_id, channel_id, limit=20)
-                if exclude_message_ids:
-                    recent_msgs = [
-                        msg for msg in recent_msgs
-                        if str(msg.get("message_id", "")) not in exclude_message_ids
-                    ]
-                summaries = await self._summary_repo.get_latest(guild_id, channel_id, limit=3)
-                long_term = await self._long_term_memory.get_context_for_ai(guild_id)
-                self._context_cache[cache_key] = (now, (recent_msgs, summaries, long_term))
-                self._log.debug("agent.context_cache_miss", key=cache_key)
-        else:
-            # 緩存未命中，查詢 DB
-            recent_msgs = await self._msg_repo.get_recent(guild_id, channel_id, limit=20)
-            if exclude_message_ids:
-                recent_msgs = [
-                    msg for msg in recent_msgs
-                    if str(msg.get("message_id", "")) not in exclude_message_ids
-                ]
-            summaries = await self._summary_repo.get_latest(guild_id, channel_id, limit=3)
-            long_term = await self._long_term_memory.get_context_for_ai(guild_id)
-            self._context_cache[cache_key] = (now, (recent_msgs, summaries, long_term))
-            self._log.debug("agent.context_cache_miss", key=cache_key)
+        """從資料庫重建 Context。"""
+        message_cutoff_id, summary_cutoff_id = (
+            await self._runtime_controls.get_context_cutoffs(
+                guild_id,
+                self.name,
+                channel_id,
+            )
+        )
+        recent_msgs = await self._msg_repo.get_recent(
+            guild_id,
+            channel_id,
+            limit=20,
+            after_id=message_cutoff_id,
+        )
+        if exclude_message_ids:
+            recent_msgs = [
+                msg for msg in recent_msgs
+                if str(msg.get("message_id", "")) not in exclude_message_ids
+            ]
+        summaries = await self._summary_repo.get_latest(
+            guild_id,
+            channel_id,
+            limit=3,
+            after_id=summary_cutoff_id,
+        )
+        long_term = await self._long_term_memory.get_context_for_ai(guild_id)
 
         self._context.rebuild_from_db(
             recent_messages=recent_msgs,
@@ -515,33 +531,17 @@ class Agent:
         )
 
     def _build_self_permissions(self, guild_id: str) -> str:
-        """查詢 bot 自身在伺服器中的真實權限（帶緩存優化）。
+        """查詢 bot 自身在伺服器中的真實權限。
 
         讓 AI 知道自己能做什麼、不能做什麼，避免誤判。
         """
-        cache_key = f"self:{guild_id}"
-        now = time.time()
-
-        # 檢查緩存
-        if cache_key in self._permission_cache:
-            cached_time, cached_perms = self._permission_cache[cache_key]
-            if now - cached_time < self._permission_cache_ttl:
-                self._log.debug("agent.permission_cache_hit", key=cache_key)
-                return cached_perms
-            else:
-                del self._permission_cache[cache_key]
-
         guild = self._bot.get_guild(int(guild_id)) if guild_id.isdigit() else None
         if not guild or not self._bot.user:
-            perms_str = "（無法取得自身權限資訊）"
-            self._permission_cache[cache_key] = (now, perms_str)
-            return perms_str
+            return "（無法取得自身權限資訊）"
 
         member = guild.get_member(self._bot.user.id)
         if member is None:
-            perms_str = "（無法取得自身成員資料，可能不在快取中）"
-            self._permission_cache[cache_key] = (now, perms_str)
-            return perms_str
+            return "（無法取得自身成員資料，可能不在快取中）"
 
         key_perms = [
             "administrator",
@@ -566,9 +566,9 @@ class Agent:
         top_role = member.top_role.name if member.top_role else "@everyone"
 
         if is_owner:
-            perms_str = f"你是伺服器擁有者（擁有全部權限）｜最高身份組：{top_role}"
+            return f"你是伺服器擁有者（擁有全部權限）｜最高身份組：{top_role}"
         elif perms.administrator:
-            perms_str = f"你持有 administrator（等同擁有全部權限）｜最高身份組：{top_role}"
+            return f"你持有 administrator（等同擁有全部權限）｜最高身份組：{top_role}"
         else:
             held = [p for p in key_perms if getattr(perms, p, False)]
             missing = [p for p in key_perms if not getattr(perms, p, False)]
@@ -577,11 +577,7 @@ class Agent:
                 lines.append("✅ 擁有：" + ", ".join(held))
             if missing:
                 lines.append("❌ 缺少：" + ", ".join(missing))
-            perms_str = "｜".join(lines) if lines else "一般成員，無任何管理權限"
-
-        self._permission_cache[cache_key] = (now, perms_str)
-        self._log.debug("agent.permission_cache_miss", key=cache_key)
-        return perms_str
+            return "｜".join(lines) if lines else "一般成員，無任何管理權限"
 
     def _build_speaker_permissions(self, guild_id: str, batch: MessageBatch) -> str:
         """整理本批次中每位（非 bot）發話成員的真實伺服器權限。
@@ -683,6 +679,9 @@ class Agent:
         try:
             # 是否被 AI 主動要求跳過（呼叫 skip_response）
             skipped = False
+            controls = await self.get_runtime_controls(guild_id)
+            max_tool_turns = max(1, min(25, int(controls["max_tool_turns"])))
+            verbose_tools = bool(controls["verbose_tools"])
 
             # 處理 Tool Calls（多輪迴圈：只要 AI 還想呼叫工具就持續執行，
             # 直到它回純文字或達到上限。這讓「先 list 查 ID → 再實際操作」這種
@@ -696,7 +695,7 @@ class Agent:
                 async def _run_tool_loop() -> tuple[AIResponse, bool]:
                     current = response
                     skip = False
-                    for turn in range(self.MAX_TOOL_TURNS):
+                    for turn in range(max_tool_turns):
                         if not current.tool_calls:
                             break
 
@@ -711,6 +710,7 @@ class Agent:
                             current,
                             guild_id,
                             batch.reply_channel_id or channel_id,
+                            verbose_tools=verbose_tools,
                         )
 
                         # 若 AI 選擇跳過，直接結束，不再追問也不發訊息
@@ -725,10 +725,10 @@ class Agent:
                         )
 
                         # 若已達上限仍想呼叫工具，記錄並停止，避免無限迴圈
-                        if turn == self.MAX_TOOL_TURNS - 1 and current.tool_calls:
+                        if turn == max_tool_turns - 1 and current.tool_calls:
                             self._log.warning(
                                 "agent.tool_loop_limit",
-                                limit=self.MAX_TOOL_TURNS,
+                                limit=max_tool_turns,
                                 pending=len(current.tool_calls),
                             )
                     return current, skip
@@ -844,6 +844,14 @@ class Agent:
             # 更新長期記憶
             await self._update_memory_from_response(response, guild_id)
 
+        except asyncio.CancelledError:
+            if action_log_id is not None:
+                await self._action_log.update_status(
+                    action_log_id,
+                    "cancelled",
+                    result="cancelled by operator",
+                )
+            raise
         except Exception as exc:
             if action_log_id is not None:
                 await self._action_log.update_status(
@@ -877,6 +885,7 @@ class Agent:
         response: AIResponse,
         guild_id: str,
         channel_id: str,
+        verbose_tools: bool = False,
     ) -> bool:
         """執行 AI 要求的 Tool Calls。
 
@@ -888,6 +897,7 @@ class Agent:
             function_payload = tc.get("function", {}) if isinstance(tc, dict) else {}
             tool_name = str(function_payload.get("name", ""))
             tool_call_id = str(tc.get("id", ""))
+            progress_message: discord.Message | None = None
 
             # 解析參數
             try:
@@ -899,7 +909,24 @@ class Agent:
                 )
             except json.JSONDecodeError:
                 self._log.error("agent.tool_args_parse_error", tool=tool_name)
+                if verbose_tools:
+                    await self._send_tool_progress(
+                        channel_id,
+                        f"工具 `{tool_name or '(unknown)'}` 參數解析失敗",
+                    )
                 continue
+
+            if not isinstance(arguments, dict):
+                arguments = {}
+
+            if verbose_tools:
+                parameter_names = ", ".join(
+                    f"`{name}`" for name in sorted(arguments)
+                ) or "無"
+                progress_message = await self._send_tool_progress(
+                    channel_id,
+                    f"工具 `{tool_name or '(unknown)'}` 執行中（參數欄位：{parameter_names}）",
+                )
 
             # 檢查 Tool 是否存在
             tool = self._tools.get(tool_name)
@@ -907,6 +934,10 @@ class Agent:
                 self._log.warning("agent.tool_not_found", tool=tool_name)
                 self._context.add_tool_result(
                     tool_call_id, f"Error: Tool '{tool_name}' 不存在"
+                )
+                await self._finish_tool_progress(
+                    progress_message,
+                    f"工具 `{tool_name or '(unknown)'}` 不存在",
                 )
                 continue
 
@@ -930,6 +961,10 @@ class Agent:
                     tool=tool_name,
                     guild=guild_id,
                     channel=channel_id,
+                )
+                await self._finish_tool_progress(
+                    progress_message,
+                    f"工具 `{tool_name}` 已略過重複操作",
                 )
                 continue
 
@@ -961,7 +996,14 @@ class Agent:
                 )
 
             # 執行 Tool
-            result = await self._tools.execute_tool(tool_name, **arguments)
+            try:
+                result = await self._tools.execute_tool(tool_name, **arguments)
+            except asyncio.CancelledError:
+                await self._finish_tool_progress(
+                    progress_message,
+                    f"工具 `{tool_name}` 已取消",
+                )
+                raise
             if safety != SafetyLevel.SAFE and result.success:
                 self._remember_tool_call(dedupe_key)
 
@@ -980,6 +1022,10 @@ class Agent:
                 tool=tool_name,
                 success=result.success,
             )
+            await self._finish_tool_progress(
+                progress_message,
+                f"工具 `{tool_name}` {'執行完成' if result.success else '執行失敗'}",
+            )
 
             # 偵測 skip_response：AI 主動選擇不回應
             if tool_name == "skip_response" or (
@@ -992,6 +1038,39 @@ class Agent:
                 self._log.info("agent.skip_response", reason=reason)
 
         return skip_requested
+
+    async def _send_tool_progress(
+        self,
+        channel_id: str,
+        content: str,
+    ) -> discord.Message | None:
+        """送出不洩漏參數值的工具執行進度。"""
+        if not channel_id.isdigit():
+            return None
+        channel = self._bot.get_channel(int(channel_id))
+        if not isinstance(channel, (discord.TextChannel, discord.Thread)):
+            return None
+        try:
+            return await channel.send(
+                content,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except Exception as exc:
+            self._log.warning("agent.tool_progress_send_failed", error=str(exc))
+            return None
+
+    async def _finish_tool_progress(
+        self,
+        message: discord.Message | None,
+        content: str,
+    ) -> None:
+        """更新工具進度訊息為最終狀態。"""
+        if message is None:
+            return
+        try:
+            await message.edit(content=content)
+        except Exception as exc:
+            self._log.warning("agent.tool_progress_edit_failed", error=str(exc))
 
     def _tool_dedupe_key(
         self,
