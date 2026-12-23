@@ -66,6 +66,7 @@ class Channel(Contract):
     attachments: bool = False
     publish: bool = False
     research: bool = False
+    operations: bool = False
     events: list[str] = Field(default_factory=lambda: ["message.created"])
 
 
@@ -84,6 +85,9 @@ class Guild(Contract):
     operators: list[Snowflake] = Field(min_length=1)
     recovery_channel: Snowflake | None = None
     protected_roles: list[Snowflake] = Field(default_factory=list)
+    cosmetic_roles: list[Snowflake] = Field(default_factory=list)
+    managed_channels: list[Snowflake] = Field(default_factory=list)
+    destructive: list[Name] = Field(default_factory=list)
     roles: dict[Name, Grant] = Field(default_factory=dict)
     tools: list[Name] = Field(default_factory=list)
     mandate: str = Field(
@@ -102,11 +106,15 @@ class Guild(Contract):
             self.council and self.quorum > len(self.council)
         ):
             raise ValueError("invalid electorate")
-        if self.recovery_channel in self.channels:
+        if self.recovery_channel in self.channels or self.recovery_channel in self.managed_channels:
             raise ValueError("recovery channel must be outside data scopes")
         ids = [g.role_id for g in self.roles.values()]
         if len(set(ids)) != len(ids) or set(ids).intersection(self.protected_roles):
             raise ValueError("conflicting role options")
+        if set(self.cosmetic_roles).intersection([*ids, *self.protected_roles]):
+            raise ValueError("conflicting cosmetic roles")
+        if not set(self.destructive) <= set(self.tools):
+            raise ValueError("destructive capabilities must also be explicitly enabled")
         return self
 
 
@@ -117,6 +125,7 @@ class Limits(Contract):
     seconds: float = Field(default=180, gt=0, le=600)
     tokens: int = Field(default=100000, ge=256)
     requests: int = Field(default=40, ge=1, le=200)
+    wire_requests: int = Field(default=160, ge=1, le=500)
     mutations: int = Field(default=8, ge=1, le=50)
     runs: int = Field(default=5, ge=1, le=20)
     children: int = Field(default=8, ge=1, le=50)

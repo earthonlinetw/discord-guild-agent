@@ -298,7 +298,10 @@ class Runtime:
         return Outcome("completed", final.resolution)
 
     async def run(self, work: Work) -> Outcome:
-        for _ in range(self.settings.limits.rounds):
+        limit = await self.store.read(
+            lambda t: t.scalar("SELECT rounds FROM preferences WHERE scope=?", (work.scope.key,))
+        )
+        for _ in range(min(limit or self.settings.limits.rounds, self.settings.limits.rounds)):
             turn = await self.store.read(
                 lambda tx: tx.one(
                     "SELECT * FROM turns WHERE task=? AND done=0 ORDER BY seq LIMIT 1",

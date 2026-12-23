@@ -20,6 +20,7 @@ from .scheduler import Scheduler
 from .store import Store
 from .tools import attention as attention_tools
 from .tools.catalog import Catalog
+from .tools.discord import DiscordTools
 
 
 class App:
@@ -40,6 +41,7 @@ class App:
         attention_tools.register(self.catalog, self.scheduler)
         self.memory = Memory(self.runtime)
         self.cases = Governance(self.runtime, self.scheduler)
+        self.discord_tools = DiscordTools(self.catalog)
 
     async def open(self, *, create: bool = False) -> None:
         await self.store.open(create=create, mode=self.settings.deployment)

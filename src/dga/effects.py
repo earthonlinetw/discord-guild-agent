@@ -54,6 +54,8 @@ class Observation:
             "state_version",
             "channel_id",
             "count",
+            "allow",
+            "deny",
         }
         return {
             k: v
@@ -92,6 +94,7 @@ class Transport(Protocol):
     async def access(self, scope: Scope, owner: str) -> bool: ...
     async def inspect(self, scope: Scope, action: Action, op: str, receipt: str) -> Observation: ...
     async def dispatch(self, scope: Scope, action: Action, op: str) -> str: ...
+    async def query(self, scope: Scope, kind: str, params: Data) -> Data: ...
 
 
 class Rejected(Blocked):
@@ -138,7 +141,10 @@ class Effects:
             or work.payload.get("reply_owner", s.agent) != s.agent
         ):
             raise Blocked("read_only")
-        if action.kind in {"reply_message", "send_message"}:
+        if action.kind == "operator_sync":
+            if work.kind != "operator_sync" or action.target != s.guild or s.case:
+                raise Blocked("protected_control")
+        elif action.kind in {"reply_message", "send_message"}:
             if s.case or not cfg.channel(s).publish or action.target != s.channel:
                 raise Blocked("publication_denied")
         elif action.kind == "case_role":
@@ -151,6 +157,12 @@ class Effects:
                 raise Blocked("invalid_role_action")
         elif action.kind not in guild.tools or s.case:
             raise Blocked("capability_denied")
+        elif (
+            action.kind
+            not in {"add_reaction", "create_thread", "edit_message", "create_forum_post"}
+            and not cfg.channel(s).operations
+        ):
+            raise Blocked("operations_channel_required")
 
     async def access(self, work: Work) -> None:
         self.settings.guild(work.scope)
@@ -198,7 +210,7 @@ class Effects:
             )
         op = prior["id"] if prior else uid()
         await self.store.write(lambda tx: charge(tx, work, self.queue))
-        observed = await self.transport.inspect(s, action, op, "")
+        observed = await self.transport.inspect(s, action, op, prior["receipt"] if prior else "")
         if action.kind == "case_role":
             check_role(self.settings.guild(s), action, observed)
             if validate is None:
@@ -285,6 +297,22 @@ class Effects:
         except Exception:
             # Connection loss is not evidence that the action failed.
             pass
+        if receipt and (
+            receipt == "ack"
+            or (len(receipt) <= 20 and receipt.isdecimal())
+            or (
+                action.kind == "create_invite"
+                and len(receipt) == 24
+                and all(c in "abcdef0123456789" for c in receipt)
+            )
+        ):
+            await self.store.write(
+                lambda t: t.run(
+                    """UPDATE effects SET receipt=? WHERE id=? AND state='dispatching'
+                   AND EXISTS (SELECT 1 FROM tasks WHERE id=? AND generation=?)""",
+                    (receipt, op, work.id, work.generation),
+                )
+            )
         try:
             current = await self.transport.inspect(s, action, op, receipt)
             if action.kind == "case_role":

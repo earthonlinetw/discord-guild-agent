@@ -90,6 +90,7 @@ class Event(Contract):
     message_id: Snowflake | None = None
     source: Literal["gateway", "interaction", "scheduler", "runtime", "operator"] = "gateway"
     direct: bool = False
+    responder: Name | None = None
     own: bool = False
     cause: Ref | None = None
     correlation: Ref = Field(default_factory=uid)

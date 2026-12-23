@@ -12,6 +12,7 @@ async def test_t09_same_target_across_sessions_rechecks_after_lock(
     config, build, scope, discord, monkeypatch
 ):
     config["guilds"]["1"]["tools"] = ["ensure_channel"]
+    config["guilds"]["1"]["channels"]["11"]["operations"] = True
     app = await build()
     for person in ("A", "B"):
         other = scope.model_copy(update={"agent": person})

@@ -54,7 +54,7 @@ def record(
             event.correlation,
             event.cause,
             event.revision,
-            s.agent,
+            event.responder or s.agent,
         ),
     )
     row = tx.require(

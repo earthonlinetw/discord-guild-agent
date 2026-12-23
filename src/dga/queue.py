@@ -318,9 +318,12 @@ class Queue:
         return outcome
 
     async def run_one(self) -> Outcome | None:
+        from .adapters.rest import WireBudget, budget
+
         work = await self.store.write(self.claim)
         if work is None:
             return None
+        fence = budget.set(WireBudget(self.settings.limits.wire_requests))
         try:
             await self.store.read(lambda tx: guard(tx, work))
             handler = self.handlers.get(work.kind)
@@ -342,4 +345,6 @@ class Queue:
             raise
         except Exception:
             result = Outcome("failed", "handler_error")
+        finally:
+            budget.reset(fence)
         return await self.store.write(lambda tx: self.finish(tx, work, result))

@@ -41,8 +41,11 @@ def sample(root: Path) -> Settings:
 
 
 class InterruptedGrant(SimDiscord):
+    crashed = False
+
     async def inspect(self, scope: Scope, action: Action, op: str, receipt: str) -> Observation:
-        if receipt:
+        if receipt and not self.crashed:
+            self.crashed = True
             # The remote write already happened. Simulate losing the worker
             # before it can save a response, not an operator cancellation.
             raise asyncio.CancelledError

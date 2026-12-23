@@ -64,6 +64,29 @@ class SimDiscord:
         self.permissions: dict[str, int] = {}
         self.hierarchy = True
         self.safe_overwrites = True
+        self.channels: dict[tuple[str, str], Data] = {}
+        self.reject_nsfw = False
+        self.refused_members: set[str] = set()
+
+    async def query(self, scope: Scope, kind: str, params: Data) -> Data:
+        from .tools.channels import snapshot
+
+        if kind in {"inventory", "list_categories"}:
+            return {
+                "items": [
+                    snapshot(row)
+                    for (guild, _), row in self.channels.items()
+                    if guild == scope.guild
+                ]
+            }
+        if kind in {"layout_read", "get_channel_info"}:
+            raw = self.channels.get((scope.guild, params.get("channel_id", scope.channel)))
+            if not raw:
+                raise Blocked("not_found")
+            return snapshot(raw)
+        if kind == "get_server_info":
+            return {"id": scope.guild, "name": "Simulation"}
+        raise Blocked("unsupported_simulation_read")
 
     def membership(self, scope: Scope, action: Action) -> tuple[str, str, str]:
         return scope.guild, action.params["member_id"], action.params["role_id"]
@@ -72,6 +95,35 @@ class SimDiscord:
         return scope.key not in self.denied
 
     async def inspect(self, scope: Scope, action: Action, op: str, receipt: str) -> Observation:
+        from .adapters.channels import CHANNELS, desired
+        from .tools.channels import fingerprint, snapshot
+
+        if action.kind in CHANNELS:
+            existing, want = desired(action)
+            rid = existing or (self.remote.get(op) if not self.ambiguous else None)
+            raw = self.channels.get((scope.guild, rid)) if rid else None
+            if self.reject_nsfw and "nsfw" in want:
+                raise Blocked("nsfw_unverifiable")
+            if not raw:
+                if existing:
+                    raise Blocked("not_found")
+                return Observation()
+            view = snapshot(raw)
+            ok = all(view.get(k) == v for k, v in want.items())
+            if (
+                not ok
+                and action.params.get("expected")
+                and fingerprint(view) != action.params["expected"]
+            ):
+                raise Blocked("external_change")
+            return Observation(ok, op in self.remote, view)
+        if action.kind in {"add_roles_bulk", "assign_role", "remove_role"}:
+            if action.params["member_id"] in self.refused_members:
+                raise Blocked("role_hierarchy_or_scope")
+            present = self.membership(scope, action) in self.memberships
+            return Observation(
+                present == (action.kind != "remove_role"), op in self.remote, {"present": present}
+            )
         if action.kind == "case_role":
             key = self.membership(scope, action)
             present = key in self.memberships
@@ -104,10 +156,21 @@ class SimDiscord:
         if self.failures:
             raise self.failures.popleft()
         receipt = str(1000 + len(self.sent))
+        from .adapters.channels import CHANNELS, desired
+
+        if action.kind in CHANNELS:
+            existing, want = desired(action)
+            receipt = existing or receipt
+            row = self.channels.setdefault(
+                (scope.guild, receipt), {"id": receipt, "guild_id": scope.guild}
+            )
+            row.update(want)
+            if "tags" in want:
+                row["available_tags"] = [{"name": name} for name in want["tags"]]
         self.remote[op] = receipt
-        if action.kind == "case_role":
+        if action.kind in {"case_role", "add_roles_bulk", "assign_role", "remove_role"}:
             key = self.membership(scope, action)
-            if action.params["present"]:
+            if action.params.get("present", action.kind != "remove_role"):
                 self.memberships[key] = op
             else:
                 self.memberships.pop(key, None)
