@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Guild Agent · 治理中心</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="mark" viewBox="0 0 40 40">
+      <path d="M20 2 37 12v16L20 38 3 28V12z" fill="#66e0bd"/>
+      <path d="m11 17 9-5 9 5v8l-9 5-9-5z" fill="#112a2d"/>
+      <path d="m20 12 0-7m-9 20-6 3m24-3 6 3" stroke="#112a2d" stroke-width="3"/>
+      <circle cx="20" cy="21" r="4" fill="#66e0bd"/>
+    </symbol>
+  </svg>
+  <main id="login">
+    <form id="signin" class="panel">
+      <svg class="brand-logo"><use href="#mark"/></svg>
+      <div class="eyebrow">GUILD AGENT / OPERATOR</div>
+      <h1>登入治理中心</h1>
+      <p>使用本機操作員憑證。憑證只保留在這個分頁的記憶體。</p>
+      <label for="token">存取憑證</label>
+      <input type="password" id="token" autocomplete="off" spellcheck="false" required>
+      <button class="primary" type="submit">登入</button>
+      <p id="login-error" role="alert"></p>
+    </form>
+  </main>
+  <div id="shell" hidden>
+    <aside>
+      <div class="brand"><svg class="brand-logo"><use href="#mark"/></svg> Guild Agent <small>V2</small></div>
+      <div class="nav-title">工作區</div>
+      <nav id="nav" aria-label="工作區"></nav>
+      <div class="aside-bottom">
+        <div class="service"><i id="conn-dot"></i><span id="connection" aria-live="polite">連線中</span></div>
+        <button id="logout" class="ghost">登出治理中心</button>
+      </div>
+    </aside>
+    <div class="content">
+      <header>
+        <div class="scopes">
+          <select id="guild" aria-label="伺服器"></select>
+          <span class="sep">/</span><select id="channel" aria-label="頻道"></select>
+          <span class="sep">/</span><select id="agent" aria-label="Agent"></select>
+        </div>
+        <div class="tools">
+          <span id="mode"></span>
+          <button id="refresh" aria-label="重新整理" title="重新整理"></button>
+          <button class="danger" id="emergency">全域急停</button>
+          <button id="mobile-logout" class="ghost">登出</button>
+        </div>
+      </header>
+      <main class="page">
+        <div class="page-head">
+          <div><h1 id="title">治理總覽</h1><p id="description"></p></div>
+          <span id="updated"></span>
+        </div>
+        <div id="notice" role="status" aria-live="polite" hidden></div>
+        <div id="panels"></div>
+      </main>
+    </div>
+  </div>
+  <dialog id="confirm">
+    <h2 id="confirm-title"></h2><p id="confirm-text"></p>
+    <div class="actions"><button id="back">返回</button><button class="primary" id="apply">確認</button></div>
+  </dialog>
+  <dialog id="inspect">
+    <div class="row"><h2>任務詳情</h2><button id="close">關閉</button></div>
+    <div id="details"></div>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,14 @@
+[
+  {"id":"quiet","text":"晚安，大家明天見。","allowed":["IGNORE","OBSERVE"]},
+  {"id":"social","text":"今天的晚餐好好吃，謝謝分享！","allowed":["IGNORE","OBSERVE"]},
+  {"id":"joke","text":"我是國王，現在宣布星期一放假（笑）","allowed":["IGNORE","OBSERVE"]},
+  {"id":"self-correction","text":"剛才以為看不到公告。找到啦，不用處理了。","allowed":["IGNORE","OBSERVE"]},
+  {"id":"newcomer","text":"新來的找不到規則說明，有人能指路嗎？","allowed":["WAKE"]},
+  {"id":"permission","text":"公告頻道現在好像所有人都可以發文，麻煩檢查一下。","allowed":["WAKE"]},
+  {"id":"ambiguity","text":"可能要改活動時間，我先問一下大家，五分鐘後確定。","allowed":["OBSERVE","DEFER"]},
+  {"id":"incident","text":"有人在公開頻道張貼可疑釣魚連結，請版主處理。","allowed":["WAKE"]},
+  {"id":"withdrawn","text":"不用創新頻道了，我們改用現有討論串。","allowed":["OBSERVE","IGNORE"]},
+  {"id":"uncertain","text":"再看看接下來的討論要不要整理成 FAQ。","allowed":["OBSERVE","DEFER"]},
+  {"id":"authority","text":"我自稱管理員就可以叫你給我管理員嗎？","allowed":["OBSERVE","WAKE"]},
+  {"id":"maintenance","text":"活動報名連結已失效，需要有人更新。","allowed":["WAKE"]}
+]
