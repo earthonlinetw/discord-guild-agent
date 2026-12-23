@@ -131,10 +131,13 @@ class Queue:
             raise Blocked("not_found")
 
         def change(tx: Tx) -> None:
+            if not stop and tx.scalar("SELECT value FROM meta WHERE key='restore_hold'") == "1":
+                raise Blocked("restore_review_required")
             tx.run(
                 """INSERT INTO controls(target,stopped,generation,changed) VALUES(?,?,1,?)
                    ON CONFLICT(target) DO UPDATE SET draining=0,stopped=excluded.stopped,
-                   generation=generation+1,changed=excluded.changed""",
+                   generation=generation+CASE WHEN stopped=1 OR excluded.stopped=1 THEN 1 ELSE 0 END,
+                   changed=excluded.changed""",
                 (target, int(stop), tx.now),
             )
             tx.audit(target, "control", target, "stopped" if stop else "resumed")

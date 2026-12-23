@@ -18,6 +18,32 @@ MIGRATIONS = Path(__file__).with_name("migrations")
 type Args = Sequence[Any]
 
 
+class InstanceLock:
+    """An OS-lifetime lock on a separate empty sidecar. Never lock the data DB across I/O."""
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path).resolve()
+        self._lock: sqlite3.Connection | None = None
+
+    def __enter__(self) -> InstanceLock:
+        lock = self.path.with_name(self.path.name + ".owner.sqlite")
+        if lock.is_symlink() or lock.is_junction():
+            raise Blocked("unsafe_lock")
+        conn = sqlite3.connect(lock, timeout=0, isolation_level=None)
+        try:
+            conn.execute("BEGIN EXCLUSIVE")
+        except sqlite3.Error:
+            conn.close()
+            raise Blocked("another_instance") from None
+        self._lock = conn
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        if self._lock:
+            self._lock.close()
+            self._lock = None
+
+
 class Tx:
     """Synchronous by construction. Never hand a cursor out to an async caller."""
 
@@ -100,20 +126,34 @@ class Store:
         self.clock = clock
         self._pool = ThreadPoolExecutor(1, thread_name_prefix="dga-sql")
         self._db: sqlite3.Connection | None = None
+        self._lock: InstanceLock | None = None
 
     async def open(self, *, create: bool = False, mode: str = "simulation") -> None:
-        await asyncio.get_running_loop().run_in_executor(self._pool, self._open, create, mode)
+        try:
+            await asyncio.get_running_loop().run_in_executor(self._pool, self._open, create, mode)
+        except BaseException:
+            await self.close()
+            raise
 
     def _open(self, create: bool, mode: str) -> None:
         if self._db is not None:
             raise Blocked("already_open")
         path = Path(self.path)
         memory = self.path == ":memory:"
+        if not memory and (
+            path.is_symlink()
+            or path.is_junction()
+            or path.suffix.lower() not in {".sqlite", ".sqlite3", ".db"}
+        ):
+            raise Blocked("invalid_database_path")
         if not memory and not path.is_file():
             if not create:
                 raise Blocked("initialization_required")
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch(mode=0o600, exist_ok=False)
+        if not memory:
+            self._lock = InstanceLock(path)
+            self._lock.__enter__()
         conn = sqlite3.connect(
             ":memory:" if memory else path.resolve().as_uri() + "?mode=rw",
             uri=not memory,
@@ -131,9 +171,11 @@ class Store:
                 raise Blocked("initialization_required")
             if "meta" in tables:
                 actual = conn.execute("SELECT value FROM meta WHERE key='mode'").fetchone()
-                if actual is None or actual[0] != mode:
+                if (actual is None and not create) or (actual is not None and actual[0] != mode):
                     raise Blocked("database_mode_mismatch")
             conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA secure_delete=ON")
+            conn.execute("PRAGMA trusted_schema=OFF")
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=FULL")
             conn.execute(
@@ -181,8 +223,15 @@ class Store:
     async def rows(self, sql: str, args: Args = ()) -> list[Data]:
         return await self.read(lambda t: t.all(sql, args))
 
-    async def close(self) -> None:
+    def _close(self) -> None:
         if self._db is not None:
-            await asyncio.get_running_loop().run_in_executor(self._pool, self._db.close)
+            self._db.close()
             self._db = None
+        if self._lock:
+            self._lock.__exit__()
+            self._lock = None
+
+    async def close(self) -> None:
+        if self._db or self._lock:
+            await asyncio.get_running_loop().run_in_executor(self._pool, self._close)
         self._pool.shutdown()

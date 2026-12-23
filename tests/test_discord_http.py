@@ -104,7 +104,7 @@ async def live_shape(config, provider, clock):
     )
     g["channels"]["11"].update(operations=True, audience="private")
     for m in config["models"].values():
-        m.update(endpoint="https://mock.invalid/v1")
+        m.update(endpoint="https://mock.invalid/v1", data=["private", "case"])
     cfg = Settings.model_validate(config)
     recorder = BotAPI()
     api = DiscordHTTP(cfg, transport=httpx.MockTransport(recorder), secret=lambda k: "synthetic")

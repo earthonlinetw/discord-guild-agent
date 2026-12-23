@@ -229,6 +229,11 @@ class Settings(Contract):
         if not set(self.armed_guilds) <= self.guilds.keys():
             raise ValueError("unknown guild")
         if self.deployment == "live":
+            bot_ids = [p.bot_id for p in self.agents.values() if p.bot_id]
+            if len(set(bot_ids)) != len(bot_ids) or len(set(self.armed_guilds)) != len(
+                self.armed_guilds
+            ):
+                raise ValueError("duplicate bot or guild identity")
             if self.database == ":memory:" or not self.armed_guilds:
                 raise ValueError("live requires durable state and explicit cutover")
             for guild in self.guilds.values():
@@ -240,8 +245,12 @@ class Settings(Contract):
                         continue  # A purely advisory persona has no Discord client.
                     if not persona.bot_token_env or not persona.bot_id:
                         raise ValueError("missing bot identity")
-            for model in self.models.values():
-                if not model.endpoint:
+            enabled_models = [
+                *self.models.values(),
+                *(m for a in self.agents.values() for m in (a.main, a.council) if m),
+            ]
+            for model in enabled_models:
+                if not model.endpoint or not model.data:
                     raise ValueError("missing endpoint")
         if self.limits.seconds >= self.limits.lease:
             raise ValueError("lease must exceed run deadline")

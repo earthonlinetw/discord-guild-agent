@@ -15,8 +15,11 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install ".[dev,web]"
-      - run: python -m ruff check src/dga tests
-      - run: python -m ruff format --check src/dga tests
-      - run: python -m mypy --explicit-package-bases src/dga
+      - run: python -m ruff check src/dga src/main.py tests scripts
+      - run: python -m ruff format --check src/dga src/main.py tests scripts
+      - run: python -m mypy --explicit-package-bases src/dga src/main.py
       - run: python -m pytest -q
+      - run: python -m src.main check --config config.v2.example.yaml
+      - run: dga demo
+        working-directory: ${{ runner.temp }}
       - run: python -c "import subprocess; assert not subprocess.check_output(['git','ls-files','--','*.pyc'])"

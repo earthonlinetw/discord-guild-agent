@@ -1,0 +1,129 @@
+# Synthetic identifiers. This example never connects to Discord or a model.
+# Do not rename a legacy configuration into this file. Values are *names*
+# of runtime environment variables, not placeholders for pasting secrets.
+deployment: simulation
+database: data/simulation-v2.db
+timezone: Asia/Taipei
+armed_guilds: []
+
+agents:
+  Steward:
+    prompt: "以繁體中文協助治理；簡短說明結果，不重複發言。"
+    bot_id: "101"
+    bot_token_env: DGA_STEWARD_TOKEN
+  Auditor:
+    prompt: "Inspect proposal evidence and identify uncertainty."
+  Mediator:
+    prompt: "Consider reversibility, the community mandate and alternatives."
+
+models:
+  # For a live installation configure the exact approved endpoint, model
+  # identity and permitted data classes for EACH role. No automatic fallback.
+  decision:
+    name: replace-decision-model
+    endpoint: ""
+    api_key_env: DGA_DECISION_KEY
+    data: []
+    window: 16384
+    output: 512
+    timeout: 15
+    concurrency: 4
+    retries: 2
+    json_mode: false
+  main:
+    name: replace-main-model
+    endpoint: ""
+    api_key_env: DGA_MAIN_KEY
+    data: []
+    window: 32768
+    output: 2048
+    timeout: 90
+    concurrency: 3
+  council:
+    name: replace-council-model
+    endpoint: ""
+    api_key_env: DGA_COUNCIL_KEY
+    data: []
+    window: 16384
+    output: 512
+    timeout: 30
+    concurrency: 2
+
+guilds:
+  "1001":
+    label: "Example community"
+    primary: Steward
+    agents: [Steward, Auditor, Mediator]
+    operators: ["2001"]
+    recovery_channel: "3003"  # excluded from data collection
+    protected_roles: ["4001"]
+    managed_channels: []
+    cosmetic_roles: []
+    mandate: "Answer genuine requests, consider evidence, and protect community access."
+    mode: autonomous
+    policy_version: 1
+    channels:
+      "3001":
+        label: "lobby"
+        audience: public
+        content: false
+        publish: false
+        research: false
+        attachments: false
+        events: [message.created, message.edited, message.deleted]
+      "3002":
+        label: "operations"
+        audience: private
+        operations: true
+        events: [channel.updated, role.updated]
+    tools: [get_server_info, get_channel_info, list_permissions]
+    destructive: []
+    roles: {}
+    # Example under roles, disabled until separately configured:
+    # moderator:
+    #   role_id: "4002"
+    #   eligibility: "Describe how to mediate a dispute and when to escalate."
+    #   permission_ceiling: 0
+    #   allow_administrator: false
+    #   review_seconds: 604800
+    council: [Steward, Auditor, Mediator]
+    required_voters: [Auditor]
+    quorum: 2
+    objectives: []
+
+limits:
+  workers: 3
+  coalesce: 2
+  direct_window: 0.25
+  batch: 50
+  max_age: 5
+  backlog: 500
+  deferrals: 2
+  seconds: 180
+  lease: 240
+  rounds: 12
+  tokens: 100000
+  requests: 40
+  wire_requests: 160
+  mutations: 8
+  runs: 5
+  soft_ratio: 0.75
+  retention_days: 30
+
+web:
+  enabled: false
+  search_url: ""  # operator-configured SearXNG /search endpoint, JSON enabled
+  domains: []
+  topics: []
+  max_calls: 6
+  ttl: 3600
+files:
+  enabled: false
+  root: data/simulation-artifacts
+  allow_shared: false
+  max_bytes: 1000000
+  scope_bytes: 10000000
+dashboard:
+  enabled: false
+  port: 8790
+  token_env: DGA_DASHBOARD_TOKEN
