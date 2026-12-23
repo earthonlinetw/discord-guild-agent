@@ -132,11 +132,26 @@ class Queue:
 
         def change(tx: Tx) -> None:
             tx.run(
-                """INSERT INTO controls VALUES(?,?,1,?) ON CONFLICT(target) DO UPDATE SET
-                   stopped=excluded.stopped,generation=generation+1,changed=excluded.changed""",
+                """INSERT INTO controls(target,stopped,generation,changed) VALUES(?,?,1,?)
+                   ON CONFLICT(target) DO UPDATE SET draining=0,stopped=excluded.stopped,
+                   generation=generation+1,changed=excluded.changed""",
                 (target, int(stop), tx.now),
             )
             tx.audit(target, "control", target, "stopped" if stop else "resumed")
+
+        async with self.barrier:
+            await self.store.write(change)
+
+    async def drain(self, target: str) -> None:
+        """Do not invalidate active work or allow drain to clear a stronger stop."""
+
+        def change(tx: Tx) -> None:
+            tx.run(
+                """INSERT INTO controls(target,draining,changed) VALUES(?,1,?)
+                   ON CONFLICT(target) DO UPDATE SET draining=1,changed=excluded.changed""",
+                (target, tx.now),
+            )
+            tx.audit(target, "control", target, "draining")
 
         async with self.barrier:
             await self.store.write(change)
@@ -226,7 +241,7 @@ class Queue:
             """SELECT t.* FROM tasks t JOIN sessions s ON s.id=t.session
                WHERE t.state IN ('queued','retry_scheduled') AND t.held=0 AND t.due<=?
                AND NOT EXISTS (SELECT 1 FROM tasks a WHERE a.session=t.session AND a.state='running')
-               AND NOT EXISTS (SELECT 1 FROM controls c WHERE c.stopped AND
+               AND NOT EXISTS (SELECT 1 FROM controls c WHERE (c.stopped OR c.draining) AND
                    c.target IN ('*',t.guild,t.guild||':'||t.agent))
                ORDER BY (t.priority+cast((?-t.created)/30 as integer)) DESC,
                  (SELECT count(*) FROM tasks a WHERE a.guild=t.guild AND a.state='running'),

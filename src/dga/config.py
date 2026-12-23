@@ -61,6 +61,7 @@ class Persona(Contract):
 
 
 class Channel(Contract):
+    label: str = Field(default="", max_length=64)
     audience: Literal["public", "private"] = "private"
     content: bool = False
     attachments: bool = False
@@ -89,6 +90,7 @@ class Objective(Contract):
 
 
 class Guild(Contract):
+    label: str = Field(default="", max_length=64)
     primary: Name
     agents: list[Name] = Field(min_length=1, max_length=16)
     channels: dict[Snowflake, Channel] = Field(min_length=1)

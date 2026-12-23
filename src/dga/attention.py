@@ -172,7 +172,7 @@ class Attention:
                LEFT JOIN attention a ON a.scope=d.scope
                WHERE d.state='pending' AND a.batch IS NULL
                AND (a.cooldown IS NULL OR a.cooldown<=? OR d.depth>0)
-               AND NOT EXISTS(SELECT 1 FROM controls c WHERE c.stopped=1 AND
+               AND NOT EXISTS(SELECT 1 FROM controls c WHERE (c.stopped=1 OR c.draining=1) AND
                  c.target IN ('*',e.guild,e.guild||':'||e.reply_agent))
                GROUP BY d.scope HAVING min(d.available)<=? OR
                  (count(*)>=? AND max(d.attempts)=0)
