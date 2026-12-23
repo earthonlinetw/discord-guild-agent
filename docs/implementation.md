@@ -1,7 +1,7 @@
 # DGA v2 / R2 engineering log
 
 Baseline: `d340def9799798e7135e7d17f16267939808db24`, confirmed 2026-12-23.
-Local test interpreter: Python 3.13.5, discord.py 2.7.1. This document and tests
+Local test interpreters: Python 3.12.15 and 3.13.5, discord.py 2.7.1. This document and tests
 refer to **synthetic** inputs. Nothing here certifies an operator's guild.
 
 ## Checklist
@@ -20,7 +20,14 @@ refer to **synthetic** inputs. Nothing here certifies an operator's guild.
   not a promise that every old signature is still executable.
 - [x] 5. Structured Council, delegation, policy and measurable objectives.
 - [x] 6. Public research and versioned artifacts with independent disclosure gates.
-- [ ] 7. Dashboard, composition, cutover runbook, release-gate evidence.
+- [x] 7. Dashboard, composition, cutover runbook, offline release-gate evidence.
+- [ ] Separate operator gates: approved provider quality/terms, isolated test
+  guild, deployment-specific restore, supervised cutover and rollback decision.
+
+The runnable paths now start at `src.main` or `src.dga.__main__` and converge
+in `src.dga.app.App`. The build allowlist excludes v1 launch paths, credentials,
+host data and generated files. Read [the operating procedure](operations.md)
+before any live action and [the evidence matrix](acceptance.md) for test scope.
 
 ## Baseline
 
@@ -123,3 +130,19 @@ The sanctioned Discord attachment path requires journal provenance and a
 fresh message check. Text artifacts use generated blob IDs, immutable
 versions, compare-and-swap metadata and authenticated dashboard exports;
 no arbitrary host paths, archives or executable plugins.
+
+**ADR-09 — independent cutover gates.** A separate SQLite sidecar prevents
+two local services opening the same store. Live startup also requires an
+explicit list of guilds and takes per-guild OS-user locks. Passive shadow
+has a separate store, no Discord client, and no external processing by
+default. A separately opted-in numeric-loopback provider can run a sanitized
+mirror. Restore holds all previous work for operator reconciliation, invalidates
+downloads and does not automatically authorize a historical revocation.
+
+**ADR-10 — contract changes are visible, not aliases for unsafe behavior.**
+The [inventory](tools.md) enumerates actual names, handlers and current
+schemas. Decline unbounded member pruning. Never send an unsolicited DM:
+the private notice outbox requires a single expiring /ask opt-in, an
+authenticated recipient and a verified private channel. A notification cannot
+replay a grant. Optional vision/emoji tools require authorized attachment IDs,
+validate bounded single-frame images, and never give the model a signed URL.
