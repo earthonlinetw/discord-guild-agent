@@ -15,6 +15,7 @@ from ..domain import (
     Reason,
     Ref,
     Result,
+    Scope,
     Snowflake,
     Work,
     instant,
@@ -78,6 +79,11 @@ class Mode(Contract):
     mode: Literal["focus", "normal", "quiet"]
     expires_at: str
     reason: Reason
+
+
+class Focus(Contract):
+    channel_id: Snowflake
+    seconds: int = Field(default=300, ge=30, le=3600)
 
 
 def register(catalog: Catalog, scheduler: Scheduler) -> None:
@@ -196,3 +202,33 @@ def register(catalog: Catalog, scheduler: Scheduler) -> None:
         "cancel_watch", CancelWatch, "Cancel this scope's watch and invalidate pending matches."
     )
     install("set_channel_attention", Mode, "Set a temporary preference, not a permission.")
+
+    async def switch(w: Work, a: Data, slot: str) -> Result:
+        source = catalog.settings.channel(w.scope)
+        target = Scope(guild=w.scope.guild, agent=w.scope.agent, channel=a["channel_id"])
+        if not source.operations or catalog.settings.channel(target).audience != "public":
+            raise Blocked("focus_denied")
+
+        def update(tx: Tx) -> Result:
+            guard(tx, w)
+            until = tx.now + a["seconds"]
+            tx.run(
+                """INSERT INTO attention(scope,mode,until_at) VALUES(?,'focus',?)
+                   ON CONFLICT(scope) DO UPDATE SET mode='focus',until_at=excluded.until_at""",
+                (target.key, until),
+            )
+            tx.audit(w.scope.key, "focus", target.channel, "temporary")
+            return Result("success", "temporary_focus", {"until": until})
+
+        return await catalog.store.write(update)
+
+    catalog.add(
+        Spec(
+            "switch_subscription_channel",
+            "routing",
+            "Temporarily prioritize a configured public channel without moving its content.",
+            Focus,
+            switch,
+            "internal",
+        )
+    )

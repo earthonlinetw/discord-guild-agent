@@ -147,6 +147,15 @@ class Effects:
         if action.kind == "operator_sync":
             if work.kind != "operator_sync" or action.target != s.guild or s.case:
                 raise Blocked("protected_control")
+        elif action.kind in {"send_dm", "open_dm"}:
+            if (
+                work.kind != "notify"
+                or not s.case
+                or not work.owner
+                or action.params.get("recipient") != work.owner
+                or "send_dm" not in guild.tools
+            ):
+                raise Blocked("consent_required")
         elif action.kind in {"reply_message", "send_message"}:
             if s.case or not cfg.channel(s).publish or action.target != s.channel:
                 raise Blocked("publication_denied")
@@ -183,6 +192,8 @@ class Effects:
     ) -> Result:
         self.allowed(work, action)
         resource = f"{work.scope.guild}:{action.target}"
+        if action.kind in {"send_message", "reply_message"}:
+            resource += f":{work.id}:{slot}"
         lock = self._locks.setdefault(resource, asyncio.Lock())
         async with lock:
             return await self._execute(work, slot, action, resource, validate)

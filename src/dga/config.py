@@ -28,6 +28,7 @@ class Model(Contract):
     timeout: float = Field(default=45, gt=0, le=300)
     json_mode: bool = False
     retries: int = Field(default=2, ge=0, le=5)
+    image_reserve: int = Field(default=4096, ge=1024, le=100000)
 
     @model_validator(mode="after")
     def limits(self) -> Self:
@@ -65,6 +66,7 @@ class Channel(Contract):
     audience: Literal["public", "private"] = "private"
     content: bool = False
     attachments: bool = False
+    emoji_sources: list[Snowflake] = Field(default_factory=list, max_length=32)
     publish: bool = False
     research: bool = False
     operations: bool = False

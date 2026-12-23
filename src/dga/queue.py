@@ -68,6 +68,12 @@ def enqueue(
             tx.now,
         ),
     )
+    tx.link(task, refs)
+    if parent:
+        tx.run(
+            "INSERT OR IGNORE INTO dependencies SELECT ?,event FROM dependencies WHERE task=?",
+            (task, parent),
+        )
     tx.audit(scope.key, "task", task, "queued")
     return task
 
@@ -90,10 +96,10 @@ def guard(tx: Tx, work: Work) -> Data:
         raise Interrupted("stopped")
     if row["deadline"] is not None and row["deadline"] <= tx.now:
         raise Interrupted("deadline")
-    if work.refs and tx.scalar(
-        """SELECT 1 FROM deliveries WHERE scope=? AND revoked=1
-           AND event IN (SELECT value FROM json_each(?)) LIMIT 1""",
-        (work.scope.key, pack(work.refs)),
+    if tx.scalar(
+        """SELECT 1 FROM dependencies x JOIN deliveries d ON d.event=x.event
+           WHERE x.task=? AND d.scope=? AND d.revoked=1 LIMIT 1""",
+        (work.id, work.scope.key),
     ):
         raise Interrupted("evidence_revoked")
     if (wake := work.payload.get("wake_id")) and not tx.scalar(
@@ -302,6 +308,20 @@ class Queue:
         )
         if not row or row["lease"] <= tx.now:
             return Outcome("blocked", "lease_lost")
+        tx.run(
+            """UPDATE effects SET state='unknown',code='interrupted',updated=?
+               WHERE task=? AND state='dispatching'""",
+            (tx.now, work.id),
+        )
+        tx.run(
+            "UPDATE attempts SET ended=?,outcome='unknown' WHERE run=? AND ended IS NULL",
+            (tx.now, work.run),
+        )
+        tx.run(
+            """UPDATE effects SET state='confirmed_failed',code='not_admitted',updated=?
+               WHERE task=? AND state='prepared'""",
+            (tx.now, work.id),
+        )
         if row["cancel_requested"]:
             outcome = Outcome("cancelled", "cancelled")
         elif row["held"]:

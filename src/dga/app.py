@@ -25,6 +25,8 @@ from .tools import attention as attention_tools
 from .tools import skills
 from .tools.catalog import Catalog
 from .tools.discord import DiscordTools
+from .tools.media import Media
+from .tools.notices import Notices
 from .web import Research
 
 
@@ -49,6 +51,8 @@ class App:
         self.cases = Governance(self.runtime, self.scheduler, self.council)
         self.objectives = Objectives(settings, self.scheduler, self.journal)
         self.discord_tools = DiscordTools(self.catalog)
+        self.media = Media(self.runtime)
+        self.notices = Notices(self.runtime)
         skills.register(self.catalog)
         self.research = Research(self.catalog)
         self.artifacts = Artifacts(self.catalog)

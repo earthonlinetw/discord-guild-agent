@@ -92,33 +92,71 @@ class Journal:
         channel = self.settings.channel(scope)
         if scope.case or event.source != "gateway":
             raise Blocked("invalid_ingress")
+        if event.message_id:
+            prior = tx.one(
+                "SELECT withdrawn,deleted FROM retractions WHERE guild=? AND channel=? AND message_id=?",
+                (scope.guild, scope.channel, event.message_id),
+            )
+            if (
+                prior
+                and event.kind != "message.deleted"
+                and (
+                    prior["deleted"]
+                    or event.at < prior["withdrawn"]
+                    or event.kind == "message.created"
+                )
+            ):
+                return None
         if event.kind in {"message.edited", "message.deleted"} and event.message_id:
             # Retraction must work even if the operator disabled edit/delete
             # notifications. A duplicate observation must not revoke itself.
             tx.run(
+                """INSERT INTO retractions VALUES(?,?,?,?,?) ON CONFLICT(guild,channel,message_id)
+                   DO UPDATE SET withdrawn=max(withdrawn,excluded.withdrawn),deleted=max(deleted,excluded.deleted)""",
+                (
+                    scope.guild,
+                    scope.channel,
+                    event.message_id,
+                    event.at,
+                    int(event.kind == "message.deleted"),
+                ),
+            )
+            changed = tx.run(
                 """UPDATE deliveries SET revoked=1,excerpt='',attachments='[]',state='revoked'
                    WHERE event IN (SELECT id FROM events WHERE guild=? AND channel=?
-                   AND message_id=? AND event_at<=? AND NOT (kind=? AND revision=? AND source_key=?))""",
+                   AND message_id=? AND (event_at<=? OR ?='message.deleted')
+                   AND NOT (kind=? AND revision=? AND source_key=?)) AND revoked=0""",
                 (
                     scope.guild,
                     scope.channel,
                     event.message_id,
                     event.at,
                     event.kind,
+                    event.kind,
                     event.revision,
                     event.source_key,
                 ),
             )
+            if changed:
+                tx.revoke_derivatives()
         if event.kind not in channel.events and not event.direct and not event.own:
             return None
         limits = self.settings.limits
+        mode = tx.scalar(
+            "SELECT mode FROM attention WHERE scope=? AND until_at>?", (scope.key, tx.now)
+        )
+        window = min(limits.coalesce, limits.max_age)
+        if mode == "focus":
+            window = min(0.5, window)
+        elif mode == "quiet":
+            window = limits.max_age
         purpose = "feedback" if event.own else "direct" if event.direct else "ordinary"
         event_id, fresh = record(
             tx,
             event,
             purpose,
             body=event.text if channel.content and not event.own else "",
-            available=tx.now + min(limits.coalesce, limits.max_age),
+            available=tx.now + window,
             expires=tx.now + limits.event_ttl,
             attachments=channel.attachments and not event.own,
         )
@@ -134,6 +172,7 @@ class Journal:
                 (scope.key, event.actor, tx.now, limits.batch),
             )
             if old:
+                tx.link(old["id"], [event_id])
                 tx.run(
                     "UPDATE tasks SET refs=?,version=version+1 WHERE id=?",
                     (pack([*unpack(old["refs"]), event_id]), old["id"]),
@@ -178,11 +217,55 @@ class Journal:
     async def observe(self, guild: str, resource: str, kind: str, fields: Data) -> None:
         if guild not in self.settings.guilds:
             raise Blocked("scope_denied")
-        await self.store.write(
-            lambda tx: tx.run(
+
+        def change(tx: Tx) -> None:
+            previous = tx.scalar(
+                "SELECT snapshot FROM world WHERE guild=? AND resource=?", (guild, resource)
+            )
+            prior = unpack(previous) if previous else None
+            if prior == fields:
+                tx.run(
+                    "UPDATE world SET observed=?,stale=0 WHERE guild=? AND resource=?",
+                    (tx.now, guild, resource),
+                )
+                return
+            acl_changed = bool(
+                prior
+                and kind in {"channel", "thread"}
+                and (
+                    prior.get("overwrites") != fields.get("overwrites")
+                    or prior.get("parent_id") != fields.get("parent_id")
+                    or fields.get("deleted")
+                )
+            )
+            if acl_changed:
+                for agent in self.settings.guilds[guild].agents:
+                    key = Scope(guild=guild, channel=resource, agent=agent).key
+                    tx.run(
+                        "UPDATE deliveries SET revoked=1,state='revoked',excerpt='',attachments='[]' WHERE scope=?",
+                        (key,),
+                    )
+                    tx.run("UPDATE attention SET topic='',prior='' WHERE scope=?", (key,))
+                    tx.run(
+                        "UPDATE artifacts SET deleted=? WHERE source_scope=? AND deleted IS NULL",
+                        (tx.now, key),
+                    )
+                    tx.run("DELETE FROM sources WHERE scope=?", (key,))
+                tx.revoke_derivatives()
+            if prior and (kind == "role" or acl_changed):
+                # Recheck affected current grants. A permission change never
+                # causes a new grant by itself, even after a reconnect.
+                tx.run(
+                    """UPDATE wakeups SET due=min(due,?) WHERE kind='case_review' AND state='scheduled'
+                       AND scope IN (SELECT scope FROM cases WHERE guild=? AND phase IN ('trial','retained')
+                       AND (? OR role_id=?))""",
+                    (tx.now, guild, int(acl_changed), resource),
+                )
+            tx.run(
                 """INSERT INTO world VALUES(?,?,?,?,?,1,0) ON CONFLICT(guild,resource)
                DO UPDATE SET snapshot=excluded.snapshot,kind=excluded.kind,
                observed=excluded.observed,version=world.version+1,stale=0""",
                 (guild, resource, kind, pack(fields), tx.now),
             )
-        )
+
+        await self.store.write(change)

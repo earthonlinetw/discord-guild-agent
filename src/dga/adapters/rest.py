@@ -64,7 +64,8 @@ class DiscordHTTP:
         if (
             self.settings.deployment != "live"
             or s.guild not in self.settings.armed_guilds
-            or not path.startswith(
+            or not (path == "/users/@me/channels" and method == "POST")
+            and not path.startswith(
                 ("/channels/", "/guilds/", "/invites/", "/webhooks/", "/applications/")
             )
             or any(token in path for token in ("..", "?", "#", "\\", ":", "//"))

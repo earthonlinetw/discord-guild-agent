@@ -207,6 +207,7 @@ def retention(t: Tx, days: int) -> None:
     """Minimize content, retaining IDs and non-content audit evidence for recovery."""
     cutoff = t.now - days * 86400
     t.run("DELETE FROM sources WHERE expires<=?", (t.now,))
+    t.run("DELETE FROM tool_outputs WHERE expires<=?", (t.now,))
     t.run(
         "DELETE FROM notes WHERE expires<=? OR EXISTS (SELECT 1 FROM deliveries d JOIN json_each(notes.refs) x ON d.event=x.value WHERE d.scope=notes.scope AND d.revoked)",
         (t.now,),
@@ -232,6 +233,7 @@ def retention(t: Tx, days: int) -> None:
            )""",
         (cutoff,),
     )
+    t.revoke_derivatives()
     t.run(
         """DELETE FROM turns WHERE task IN
            (SELECT id FROM tasks WHERE updated<? AND state IN ('completed','failed','cancelled'))""",

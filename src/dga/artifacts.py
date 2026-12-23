@@ -383,7 +383,7 @@ class Artifacts:
                     ):
                         raise Blocked("workspace_quota")
                     if not t.run(
-                        "INSERT OR IGNORE INTO artifacts VALUES(?,?,?,?,?,?,?,1,?,?,NULL)",
+                        "INSERT OR IGNORE INTO artifacts VALUES(?,?,?,?,?,?,?,1,?,?,NULL,?)",
                         (
                             file,
                             space,
@@ -394,6 +394,7 @@ class Artifacts:
                             parent,
                             t.now,
                             t.now + 86400 * self.catalog.settings.limits.retention_days,
+                            w.id,
                         ),
                     ):
                         raise Blocked("name_conflict")

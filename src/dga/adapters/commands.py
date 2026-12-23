@@ -115,10 +115,11 @@ def register(app: App, agent: str, tree: app_commands.CommandTree[discord.Client
         await private(Private(i), submit)
 
     @tree.command(name="ask", description="提出私密請求，回覆可用 /tasks 查詢")
-    async def ask(i: Interaction, request: str) -> None:
+    @app_commands.describe(notify="同意在一小時內收到一次私訊提醒，不包含請求內容（需伺服器啟用）")
+    async def ask(i: Interaction, request: str, notify: bool = False) -> None:
         async def submit() -> str:
             key = await app.interactions.petition(
-                scoped(app, agent, i), str(i.user.id), str(i.id), request
+                scoped(app, agent, i), str(i.user.id), str(i.id), request, notify=notify
             )
             return f"已受理，任務 `{key}`。"
 
@@ -235,6 +236,7 @@ def register(app: App, agent: str, tree: app_commands.CommandTree[discord.Client
                     (s.key,),
                 )
                 t.run("UPDATE attention SET topic='',prior='' WHERE scope=?", (s.key,))
+                t.revoke_derivatives()
                 t.audit(s.key, "context", "", "cleared")
 
             await app.store.write(apply_cutoff)

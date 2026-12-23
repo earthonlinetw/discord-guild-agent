@@ -29,8 +29,12 @@ class Interactions:
             text = "無法確認受理，請私下查詢狀態。"
         await interaction.finish_private(text)
 
-    async def petition(self, scope: Scope, actor: str, interaction_id: str, body: str) -> str:
-        self.queue.settings.guild(scope)
+    async def petition(
+        self, scope: Scope, actor: str, interaction_id: str, body: str, *, notify: bool = False
+    ) -> str:
+        policy = self.queue.settings.guild(scope)
+        if notify and "send_dm" not in policy.tools:
+            raise Blocked("notification_disabled")
         private = Scope(
             guild=scope.guild, channel=scope.channel, agent=scope.agent, case=interaction_id
         )
@@ -57,6 +61,7 @@ class Interactions:
                 [ref],
                 owner=actor,
                 priority=15,
+                payload={"notify": notify},
             )
 
         return await self.queue.store.write(submit)

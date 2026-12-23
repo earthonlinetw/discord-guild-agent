@@ -77,6 +77,42 @@ class Tx:
             (self.now, scope, kind, ref, code),
         )
 
+    def link(self, task: str, refs: Sequence[str]) -> None:
+        if refs:
+            self.run(
+                """INSERT OR IGNORE INTO dependencies(task,event)
+                   SELECT ?,e.id FROM events e WHERE e.id IN (SELECT value FROM json_each(?))""",
+                (task, pack(refs)),
+            )
+
+    def revoke_derivatives(self) -> None:
+        # A dependency survives compaction, branching, scheduling and a restart.
+        self.run(
+            """DELETE FROM tool_outputs WHERE task IN
+               (SELECT x.task FROM dependencies x JOIN deliveries d ON d.event=x.event
+                JOIN tasks t ON t.id=x.task AND d.scope=t.scope WHERE d.revoked=1)"""
+        )
+        self.run(
+            """UPDATE artifacts SET deleted=? WHERE deleted IS NULL AND creator_task IN
+               (SELECT x.task FROM dependencies x JOIN deliveries d ON d.event=x.event
+                JOIN tasks t ON t.id=x.task AND d.scope=t.scope WHERE d.revoked=1)""",
+            (self.now,),
+        )
+        self.run(
+            """DELETE FROM notes WHERE EXISTS (SELECT 1 FROM deliveries d JOIN json_each(notes.refs) x
+               ON d.event=x.value WHERE d.scope=notes.scope AND d.revoked)"""
+        )
+        self.run(
+            """DELETE FROM answers WHERE task IN
+               (SELECT x.task FROM dependencies x JOIN deliveries d ON d.event=x.event
+                JOIN tasks t ON t.id=x.task AND d.scope=t.scope WHERE d.revoked=1)"""
+        )
+        self.run(
+            """DELETE FROM turns WHERE task IN
+               (SELECT x.task FROM dependencies x JOIN deliveries d ON d.event=x.event
+                JOIN tasks t ON t.id=x.task AND d.scope=t.scope WHERE d.revoked=1)"""
+        )
+
     def step(self, run: str, phase: str, code: str, ref: str = "", **metrics: Any) -> None:
         self.run(
             "INSERT INTO steps(run,at,phase,ref,code,metrics) VALUES(?,?,?,?,?,?)",

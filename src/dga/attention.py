@@ -285,6 +285,7 @@ class Attention:
             merged = list(dict.fromkeys([*unpack(task["refs"]), *b.evidence_ids]))
             if len(merged) > 100:
                 raise Blocked("inbox_full")
+            tx.link(task["id"], b.evidence_ids)
             tx.run(
                 """UPDATE tasks SET refs=?,version=version+1,updated=?,due=?,
                    state=CASE WHEN state='waiting' THEN 'queued' ELSE state END WHERE id=?""",

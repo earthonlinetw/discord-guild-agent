@@ -20,12 +20,13 @@ from .domain import (
     iso,
     minimize,
     pack,
+    uid,
     unpack,
 )
 from .effects import Action, Effects, charge
 from .journal import evidence
 from .providers import Models, Reply
-from .queue import checkpoint, guard
+from .queue import checkpoint, enqueue, guard
 from .store import Tx
 from .tools.catalog import Catalog
 
@@ -131,6 +132,17 @@ class Runtime:
         )
 
         def reserve(tx: Tx) -> None:
+            for block in blocks:
+                if f"{block.layer}:{block.source}" not in request.included:
+                    continue
+                if block.layer in {"conversation", "trigger", "submission"}:
+                    tx.link(work.id, [block.source])
+                if block.layer == "note":
+                    note = tx.require(
+                        "SELECT refs FROM notes WHERE scope=? AND id=?",
+                        (work.scope.key, block.source),
+                    )
+                    tx.link(work.id, unpack(note["refs"]))
             charge(tx, work, self.queue)
             consumed = tx.scalar("SELECT tokens FROM runs WHERE id=?", (work.run,))
             if consumed + request.estimate + model.output > cfg.limits.tokens:
@@ -211,13 +223,16 @@ class Runtime:
             if result.ok and name in {"discover_tools", "load_skill"}:
                 loaded = result.data.get("load", [])[:10]
             view = pack(result.view())
-            if len(view.encode()) > 6000:
+            archive: tuple[str, str] | None = None
+            if len(view.encode()) > min(6000, max(480, 12000 // len(calls))):
+                archive = (uid(), view) if len(view) <= 256000 else None
                 view = pack(
                     {
                         "status": result.status,
-                        "summary": "result_too_large",
-                        "ref": slot,
+                        "summary": "retrieve_with_get_context" if archive else "result_too_large",
+                        "ref": archive[0] if archive else None,
                         "effect_id": result.effect_id,
+                        "verified": result.verified,
                     }
                 )
             results.append({"role": "tool", "tool_call_id": call["id"], "content": view})
@@ -240,6 +255,7 @@ class Runtime:
                 waiting: bool = pending,
                 selected: list[str] = loaded,
                 ref: str = slot,
+                archived: tuple[str, str] | None = archive,
             ) -> None:
                 checkpoint(
                     tx, work, loaded=selected, retry_turn=seq if waiting else None, retry_at=index
@@ -248,12 +264,20 @@ class Runtime:
                     "UPDATE turns SET results=?,done=? WHERE seq=?",
                     (pack(results), int(not waiting and len(results) == len(calls)), seq),
                 )
+                if archived:
+                    ttl = self.settings.limits.retention_days * 86400
+                    if tool.startswith("web_"):
+                        ttl = min(ttl, self.settings.web.ttl)
+                    tx.run(
+                        "INSERT OR REPLACE INTO tool_outputs VALUES(?,?,?,?,?,?)",
+                        (archived[0], work.id, work.scope.key, ref, archived[1], tx.now + ttl),
+                    )
                 tx.step(
                     work.run,
                     "tool",
                     receipt.status,
                     ref,
-                    name=tool,
+                    name=tool if tool in self.catalog.tools else "unknown",
                     effect=receipt.effect_id,
                     verified=receipt.verified,
                 )
@@ -296,11 +320,23 @@ class Runtime:
             if work.kind == "petition":
 
                 def answer(tx: Tx) -> None:
-                    guard(tx, work)
+                    task = guard(tx, work)
                     tx.run(
                         "INSERT OR IGNORE INTO answers VALUES(?,?,?,?,?)",
                         (work.id, work.scope.key, work.owner, minimize(final.message), tx.now),
                     )
+                    if work.payload.get("notify"):
+                        enqueue(
+                            tx,
+                            work.scope,
+                            "notify",
+                            "notify:" + work.id,
+                            "Requested private receipt",
+                            work.refs,
+                            owner=work.owner,
+                            parent=work.id,
+                            deadline=task["created"] + 3600,
+                        )
 
                 await self.store.write(answer)
             else:

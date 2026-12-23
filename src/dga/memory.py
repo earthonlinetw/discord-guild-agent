@@ -20,6 +20,7 @@ from .domain import (
     minimize,
     pack,
     uid,
+    unpack,
 )
 from .journal import evidence
 from .queue import guard
@@ -147,15 +148,14 @@ class Memory:
         return await self.store.write(save)
 
     async def recall(self, w: Work, args: Data, slot: str) -> Result:
-        return Result(
-            "success",
-            "scoped_notes",
-            {
-                "notes": await self.store.read(
-                    lambda t: lookup(t, w.scope, args["query"], args["limit"])
-                )
-            },
-        )
+        def read(t: Tx) -> Result:
+            guard(t, w)
+            rows = lookup(t, w.scope, args["query"], args["limit"])
+            for row in rows:
+                t.link(w.id, unpack(row["refs"]))
+            return Result("success", "scoped_notes", {"notes": rows})
+
+        return await self.store.write(read)
 
     async def delete(self, w: Work, args: Data, slot: str) -> Result:
         def remove(tx: Tx) -> None:

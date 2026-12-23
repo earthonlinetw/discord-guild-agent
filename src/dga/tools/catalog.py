@@ -32,6 +32,11 @@ class Reference(Contract):
     ref: Ref
 
 
+class ContextRef(Reference):
+    offset: int = Field(default=0, ge=0, le=256000)
+    limit: int = Field(default=1200, ge=1, le=1600)
+
+
 class Explanation(Contract):
     reason: Reason
 
@@ -107,8 +112,8 @@ class Catalog:
             Spec(
                 "get_context",
                 "core",
-                "Retrieve one authorized event by ID.",
-                Reference,
+                "Read an authorized event or large tool result by ref, optionally by character offset.",
+                ContextRef,
                 self.retrieve,
                 core=True,
             )
@@ -142,6 +147,12 @@ class Catalog:
 
     def permitted(self, work: Work, spec: Spec) -> bool:
         guild = self.settings.guild(work.scope)
+        if spec.group == "receipts":
+            return False  # Explicit opt-in outbox only. Never model-discoverable.
+        if spec.group == "media" and not self.settings.channel(work.scope).attachments:
+            return False
+        if spec.impact == "destructive" and spec.name not in guild.destructive:
+            return False
         if spec.group == "council" and (not guild.council or work.kind in {"delegate", "council"}):
             return False
         if (
@@ -232,9 +243,25 @@ class Catalog:
     async def retrieve(self, work: Work, args: Data, slot: str) -> Result:
         def read(tx: Tx) -> Data:
             guard(tx, work)
-            return evidence(tx, work.scope, [args["ref"]])[0]
+            ref = args["ref"]
+            start, end = args["offset"], args["offset"] + args["limit"]
+            output = tx.scalar(
+                "SELECT body FROM tool_outputs WHERE id=? AND task=? AND scope=? AND expires>?",
+                (ref, work.id, work.scope.key, tx.now),
+            )
+            if output is not None:
+                return {
+                    "ref": ref,
+                    "text": output[start:end],
+                    "next_offset": end if len(output) > end else None,
+                }
+            tx.link(work.id, [args["ref"]])
+            row = evidence(tx, work.scope, [ref])[0]
+            text = row["excerpt"]
+            row.update(excerpt=text[start:end], next_offset=end if len(text) > end else None)
+            return row
 
-        return Result("success", "evidence", await self.store.read(read))
+        return Result("success", "evidence", await self.store.write(read))
 
     async def plan(self, work: Work, args: Data, slot: str) -> Result:
         if len(pack(args).encode()) > 4096:

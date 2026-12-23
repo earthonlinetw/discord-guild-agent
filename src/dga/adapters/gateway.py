@@ -411,11 +411,10 @@ class Clients:
         if not channel or not guild.me or not channel.permissions_for(guild.me).view_channel:
             return False
         policy = client.app.settings.channel(s)
-        if policy.audience == "public" and (
-            not channel.permissions_for(guild.default_role).view_channel
-            or isinstance(channel, discord.Thread)
-            and channel.is_private()
-        ):
+        public = channel.permissions_for(guild.default_role).view_channel and not (
+            isinstance(channel, discord.Thread) and channel.is_private()
+        )
+        if public != (policy.audience == "public"):
             return False
         if owner and policy.audience == "private":
             member = guild.get_member(int(owner))

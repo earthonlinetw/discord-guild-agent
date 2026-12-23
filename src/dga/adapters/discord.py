@@ -94,7 +94,8 @@ class DiscordTransport:
         for row in current.get("attachments", []):
             if row["id"] != attachment:
                 continue
-            filename(row["filename"])
+            if row.get("content_type") not in {"image/png", "image/jpeg"}:
+                filename(row["filename"])
             if row["size"] > limit:
                 raise Blocked("file_too_large")
             page = await PublicFetch().attachment(row["url"], scope.channel, attachment, limit)
@@ -109,7 +110,45 @@ class DiscordTransport:
         auth = await Authority.fetch(self.api, scope)
         route: Route | None = None
         self._prepared.pop(op, None)
-        if action.kind == "operator_sync":
+        if action.kind in {"open_dm", "send_dm"}:
+            recipient = action.params["recipient"]
+            if action.kind == "open_dm" and not receipt:
+                observation = Observation()
+                route = ("POST", "/users/@me/channels", {"recipient_id": recipient})
+            else:
+                channel = receipt if action.kind == "open_dm" else action.params["channel"]
+                if not channel.isdecimal():
+                    raise Blocked("dm_unverified")
+                dm = await self.api.get(scope, "/channels/" + channel)
+                if dm.get("type") != 1 or [p["id"] for p in dm.get("recipients", [])] != [
+                    recipient
+                ]:
+                    raise Blocked("dm_recipient_mismatch")
+                if action.kind == "open_dm":
+                    observation = Observation(True, True, {"id": channel})
+                else:
+                    path = f"/channels/{channel}/messages"
+                    content = "你要求的回覆已準備好，請到原頻道使用 /tasks 私下查詢。"
+                    if receipt:
+                        msg = await self.api.get(scope, path + "/" + receipt)
+                        observation = Observation(
+                            msg["author"]["id"] == auth.bot and msg["content"] == content,
+                            True,
+                            {"id": receipt},
+                        )
+                    else:
+                        observation = Observation()
+                        route = (
+                            "POST",
+                            path,
+                            {
+                                "content": content,
+                                "nonce": op[:25],
+                                "enforce_nonce": True,
+                                "allowed_mentions": {"parse": []},
+                            },
+                        )
+        elif action.kind == "operator_sync":
             commands = action.params["commands"]
             path = f"/applications/{auth.bot}/guilds/{scope.guild}/commands"
             actual = await self.api.get(scope, path)

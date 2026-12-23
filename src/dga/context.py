@@ -16,6 +16,7 @@ class Block:
     messages: tuple[str, ...]
     rank: int
     required: bool = False
+    image_reserve: int = 0
 
     @classmethod
     def evidence(
@@ -97,7 +98,7 @@ def compile_request(
         b = blocks[i]
         if b.scope != scope:
             raise Blocked("scope_mismatch")
-        size = sum(map(count, b.messages))
+        size = b.image_reserve or sum(map(count, b.messages))
         ceiling = limit if b.required or i == newest else int(limit * soft)
         if used + size > ceiling:
             if b.required or i == newest:

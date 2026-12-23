@@ -269,6 +269,18 @@ async def guild_changes(
 ) -> Evaluation:
     s, p, name = auth.s, a.params, a.kind
     g, c = f"/guilds/{s.guild}", f"/channels/{s.channel}"
+    if name == "create_emoji":
+        auth.require("create_expressions")
+        if receipt:
+            created = await api.get(s, g + "/emojis/" + receipt)
+            return Observation(created["name"] == p["name"], True, {"id": created["id"]}), None
+        if any(row["name"] == p["name"] for row in await api.get(s, g + "/emojis")):
+            raise Blocked("same_name_not_proof")
+        return Observation(), (
+            "POST",
+            g + "/emojis",
+            {"name": p["name"], "image": p["image"], "roles": []},
+        )
     if name == "set_channel_permissions":
         target = p["channel_id"]
         auth.require("manage_roles", target)

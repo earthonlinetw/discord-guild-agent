@@ -151,7 +151,13 @@ class SimDiscord:
                     "present": present,
                 },
             )
-        if action.kind not in {"reply_message", "send_message"}:
+        if action.kind not in {
+            "reply_message",
+            "send_message",
+            "open_dm",
+            "send_dm",
+            "create_emoji",
+        }:
             raise Blocked("unsupported_operation")
         remote = self.remote.get(op)
         if remote and not self.ambiguous:

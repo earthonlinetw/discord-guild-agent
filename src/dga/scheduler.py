@@ -180,7 +180,9 @@ class Scheduler:
             for fn in self.maintenance:
                 fn(tx)
             due = tx.all(
-                "SELECT * FROM wakeups WHERE state='scheduled' AND due<=? ORDER BY due,id LIMIT 100",
+                """SELECT * FROM wakeups w WHERE state='scheduled' AND due<=?
+                   AND NOT (kind='resume' AND EXISTS(SELECT 1 FROM tasks WHERE id=w.task AND state='running'))
+                   ORDER BY due,id LIMIT 100""",
                 (tx.now,),
             )
             for row in due:
