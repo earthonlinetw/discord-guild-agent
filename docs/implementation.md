@@ -1,0 +1,73 @@
+# DGA v2 / R2 engineering log
+
+Baseline: `d340def9799798e7135e7d17f16267939808db24`, confirmed 2026-12-23.
+Local test interpreter: Python 3.13.5, discord.py 2.7.1. This document and tests
+refer to **synthetic** inputs. Nothing here certifies an operator's guild.
+
+## Checklist
+
+- [x] 0. Capture the v1 registration surface, known counterexamples, migration
+  and backup rehearsal. Establish an offline CI lane.
+- [ ] 1. One durable request, scoped controls, dispatch fence, crash recovery.
+- [ ] 2. Direct vs ordinary attention; scheduling; immutable, bounded inference.
+- [ ] 3. Private application → decision → verified role → due review.
+- [ ] 4. Scoped Discord tools, registry parity, layout diff and convergence.
+- [ ] 5. Structured Council, delegation, policy and measurable objectives.
+- [ ] 6. Public research and versioned artifacts with independent disclosure gates.
+- [ ] 7. Dashboard, composition, cutover runbook, release-gate evidence.
+
+## Baseline
+
+`src.main.Application` loads operator settings, then `AgentManager.initialize`
+owns migrations, collectors, per-bot tool registries and shared inference.
+`on_message → MessageCollector → TaskQueue → Agent` is the active path, not
+the alternative `EventHandler`/`MessageProcessor` approval flow. Replies, tool
+progress, Council, interaction replies and command synchronization also write
+outside the registry. The queue only restores retry rows and drops their
+payloads. A missing batch/handler can look like a success. `SAFE` includes
+sends, threads and invitations. `discord_tools copy.py` was an unimported
+12-class draft, not a second active catalog. The 86 actual registered names
+are the parity baseline. v1 can be inspected in Git without executing it.
+
+### Counterexamples captured before replacement
+
+All data were synthetic. A second Python process restored the retry row only
+after the first exited abruptly with three committed states. Other checks used
+in-memory SQLite, fake channels, fake model responses and selected v1 methods.
+These observations define regression inputs, **not** outcomes to preserve.
+
+| Scenario | v1 observation | R2 gate |
+|---|---|---|
+| queued + processing + retry across restart | only retry loaded, agent not called, marked completed | T05/T32 |
+| no registered task handler | completed | T32 |
+| timeout during reply | second send attempted | T11 |
+| truncated tool JSON | no matching result | T10 |
+| one assistant message with five calls | five orphan results after compaction | T13 |
+| `do not approve` and two timeouts | approved | T38 |
+| one of two role assignments fails | blanket success | T41 |
+| directed observation for A and B | B discarded | T33 |
+| channel B mentions while subscribed to A | mixed audience prompt | T34 |
+| callback fails after marking batch | redelivery suppressed, zero tasks | T31 |
+| sentinel in fake webhook credential field | reached model and DB | T35 |
+| second migration statement fails | table remains, version missing | T42 |
+
+## Decisions
+
+**ADR-01 — isolate the store.** Four SQLite migrations exist. `pg_connection.py`
+does not; installing the optional driver is not backend support. The production
+backend is unknown. Use a separate, explicitly initialized v2 SQLite database,
+not a destructive migration or automatic fallback. Quarantine legacy payloads,
+credentials, unscoped memories and incomplete work. No writer switch on restore.
+The database owns delivery, not a RAM queue. A dedicated DB thread runs short
+transaction callbacks; no remote call can await inside such a transaction.
+
+**ADR-02 — one authority boundary.** Models can propose actions and adjudicate
+petitions. They cannot choose the authenticated bot, elevate their own scope,
+waive review, infer privileges from chat or certify a write. The executor
+rechecks scope and records intent before handoff. Results with ambiguous
+attribution stay explicit. Only ordinary activity needs a Decision Model.
+
+**ADR-03 — review before cutover.** The sample is unarmed and does not read
+production settings. Running CI, replaying an event or opening a dashboard
+must not start a bot or send a provider request. A live acceptance test,
+external model quality evaluation and production restore are separate decisions.

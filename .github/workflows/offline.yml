@@ -1,0 +1,21 @@
+name: DGA offline checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  offline:
+    strategy:
+      matrix:
+        python: ["3.12", "3.13"]
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install ".[dev,web]"
+      - run: python -m ruff check tests
+      - run: python -m ruff format --check tests
+      - run: python -m pytest -q
+      - run: python -c "import subprocess; assert not subprocess.check_output(['git','ls-files','--','*.pyc'])"
