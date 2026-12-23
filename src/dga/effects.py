@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 from weakref import WeakValueDictionary
 
+from .config import Guild
 from .domain import Blocked, Data, Result, Scope, Work, pack, uid, unpack
 from .queue import Queue, guard
 from .store import Tx
@@ -60,6 +61,29 @@ class Observation:
             if k in keys
             and (v is None or isinstance(v, (int, bool)) or isinstance(v, str) and v.isdecimal())
         }
+
+
+def check_role(g: Guild, action: Action, obs: Observation) -> None:
+    a = action.params
+    option = g.roles.get(a["option"])
+    if not option or a["role_id"] != option.role_id or option.role_id in g.protected_roles:
+        raise Blocked("role_not_allowed")
+    state = obs.values
+    if (
+        state.get("role_id") != option.role_id
+        or state.get("member_id") != a["member_id"]
+        or a["member_id"] in g.operators
+        or not state.get("can_manage")
+        or not state.get("assignable")
+        or not state.get("safe_overwrites")
+        or state.get("protected", True)
+    ):
+        raise Blocked("role_hierarchy_or_scope")
+    bits = state.get("permissions")
+    if not isinstance(bits, int) or bits < 0 or bits & ~option.permission_ceiling:
+        raise Blocked("permission_drift")
+    if bits & 8 and not option.allow_administrator:
+        raise Blocked("administrator_not_delegated")
 
 
 class Transport(Protocol):
@@ -118,7 +142,12 @@ class Effects:
             if s.case or not cfg.channel(s).publish or action.target != s.channel:
                 raise Blocked("publication_denied")
         elif action.kind == "case_role":
-            if not s.case or work.kind not in {"grant", "revoke"}:
+            if (
+                not s.case
+                or work.kind not in {"grant", "revoke"}
+                or action.params["member_id"] != work.owner
+                or action.params["present"] != (work.kind == "grant")
+            ):
                 raise Blocked("invalid_role_action")
         elif action.kind not in guild.tools or s.case:
             raise Blocked("capability_denied")
@@ -170,6 +199,10 @@ class Effects:
         op = prior["id"] if prior else uid()
         await self.store.write(lambda tx: charge(tx, work, self.queue))
         observed = await self.transport.inspect(s, action, op, "")
+        if action.kind == "case_role":
+            check_role(self.settings.guild(s), action, observed)
+            if validate is None:
+                raise Blocked("case_binding_required")
         uncertain = prior and prior["state"] in {"dispatching", "unknown"}
 
         def prepare(tx: Tx) -> None:
@@ -254,6 +287,8 @@ class Effects:
             pass
         try:
             current = await self.transport.inspect(s, action, op, receipt)
+            if action.kind == "case_role":
+                check_role(self.settings.guild(s), action, current)
         except Exception:
             current = Observation()
         if current.satisfied:

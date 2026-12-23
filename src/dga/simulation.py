@@ -60,11 +60,36 @@ class SimDiscord:
         self.failures: deque[Exception] = deque()
         self.timeout_after = False
         self.ambiguous = False
+        self.memberships: dict[tuple[str, str, str], str] = {}
+        self.permissions: dict[str, int] = {}
+        self.hierarchy = True
+        self.safe_overwrites = True
+
+    def membership(self, scope: Scope, action: Action) -> tuple[str, str, str]:
+        return scope.guild, action.params["member_id"], action.params["role_id"]
 
     async def access(self, scope: Scope, owner: str) -> bool:
         return scope.key not in self.denied
 
     async def inspect(self, scope: Scope, action: Action, op: str, receipt: str) -> Observation:
+        if action.kind == "case_role":
+            key = self.membership(scope, action)
+            present = key in self.memberships
+            return Observation(
+                present == action.params["present"],
+                (self.memberships.get(key) == op if present else op in self.remote)
+                and not self.ambiguous,
+                {
+                    "role_id": key[2],
+                    "member_id": key[1],
+                    "permissions": self.permissions.get(key[2], 0),
+                    "can_manage": True,
+                    "assignable": self.hierarchy,
+                    "safe_overwrites": self.safe_overwrites,
+                    "protected": False,
+                    "present": present,
+                },
+            )
         if action.kind not in {"reply_message", "send_message"}:
             raise Blocked("unsupported_operation")
         remote = self.remote.get(op)
@@ -80,6 +105,12 @@ class SimDiscord:
             raise self.failures.popleft()
         receipt = str(1000 + len(self.sent))
         self.remote[op] = receipt
+        if action.kind == "case_role":
+            key = self.membership(scope, action)
+            if action.params["present"]:
+                self.memberships[key] = op
+            else:
+                self.memberships.pop(key, None)
         if self.timeout_after:
             raise TimeoutError
         return receipt

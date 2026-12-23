@@ -11,7 +11,10 @@ refer to **synthetic** inputs. Nothing here certifies an operator's guild.
 - [x] 1. One durable request, scoped controls, dispatch fence, crash recovery
   (synthetic transport; repeat for live adapter and additional tools).
 - [x] 2. Direct vs ordinary attention; scheduling; immutable, bounded inference.
-- [ ] 3. Private application → decision → verified role → due review.
+- [x] 3. Private application → decision → verified role → due review.
+  `python -m src.dga demo` is a temporary-database rehearsal with a scripted
+  model and simulated Discord retaining the remote write across app instances.
+  It interrupts the worker after the grant, not the whole operating system.
 - [ ] 4. Scoped Discord tools, registry parity, layout diff and convergence.
 - [ ] 5. Structured Council, delegation, policy and measurable objectives.
 - [ ] 6. Public research and versioned artifacts with independent disclosure gates.
@@ -80,3 +83,12 @@ does not depend on classification. Full serialized UTF-8 bytes plus overhead
 are a conservative fallback budget, not a vendor tokenizer. Include the latest
 complete exchange, task checkpoint and effect ledger before optional narrative.
 No generated free-text summary is authoritative.
+
+**ADR-05 — role attribution and notifications.** A case binds actor, requested
+role option, mandate digest and revision. Only approved cases produce a grant.
+Read the actual permissions again before dispatch; pre-existing or uncertain
+membership is not evidence DGA may automatically revoke. Withdrawal racing a
+grant creates a reconciliation obligation. Applicant-visible status is a narrow
+private projection, not the internal decision log or a public fallback. The
+first proactive objective repairs missing trial-review schedules, without
+polling an LLM on healthy state.

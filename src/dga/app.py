@@ -9,6 +9,7 @@ from .attention import Attention
 from .config import Settings
 from .domain import Clock
 from .effects import Effects, Transport
+from .governance import Governance
 from .interactions import Interactions
 from .journal import Journal
 from .memory import Memory
@@ -38,6 +39,7 @@ class App:
         self.attention = Attention(self.effects, self.models, self.journal, self.scheduler)
         attention_tools.register(self.catalog, self.scheduler)
         self.memory = Memory(self.runtime)
+        self.cases = Governance(self.runtime, self.scheduler)
 
     async def open(self, *, create: bool = False) -> None:
         await self.store.open(create=create, mode=self.settings.deployment)
