@@ -135,6 +135,16 @@ async def test_provider_contract(scope):
     assert result.calls[0]["id"] == "x" and seen[0]["model"] == "requested"
 
 
+async def test_mismatched_reported_model_never_drives_an_effect(app, provider, direct, discord):
+    await app.journal.accept(direct)
+    provider.answers.append(
+        Reply('{"resolution":"answer","message":"test"}', reported_model="other")
+    )
+    assert (await app.queue.run_one()).code == "model_identity_mismatch"
+    assert app.models.health["main:A"]["reported"] == "other"
+    assert not discord.sent
+
+
 async def test_provider_negative_paths(scope, config):
     model = Model(name="requested", endpoint="https://model.invalid/v1")
     req = compile_request(scope, model, "rules", [])
@@ -146,6 +156,35 @@ async def test_provider_negative_paths(scope, config):
     assert err.value.retry_after == 7.5
     with pytest.raises(Blocked, match="provider_data_denied"):
         await Models(Settings.model_validate(config), provider).infer("main", req)
+
+
+async def test_shadow_inference_requires_numeric_loopback_and_approved_audience(config, scope):
+    from pydantic import ValidationError
+
+    config.update(deployment="shadow", local_shadow_inference=True)
+    for model in config["models"].values():
+        model.update(endpoint="https://remote.invalid/v1", data=["public"])
+    with pytest.raises(ValidationError):
+        Settings.model_validate(config)
+    for model in config["models"].values():
+        model.update(endpoint="http://127.0.0.1:1234/v1")
+    cfg = Settings.model_validate(config)
+    provider = ChatCompletions(
+        httpx.MockTransport(
+            lambda req: httpx.Response(
+                200,
+                json={"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}]},
+            )
+        )
+    )
+    models = Models(cfg, provider)
+    request = compile_request(scope, cfg.models["decision"], "fixture", [])
+    assert (await models.infer("decision", request)).text == "ok"
+    request = compile_request(
+        scope.model_copy(update={"case": "t"}), cfg.models["main"], "fixture", []
+    )
+    with pytest.raises(Blocked, match="provider_data_denied"):
+        await models.infer("main", request)
 
 
 async def test_t10_malformed_model_json_call_still_paired(app, provider, direct):

@@ -16,7 +16,7 @@ from src.dga.store import Store, apply_migration
 ANSWER = {"resolution": "answer", "message": "好的"}
 
 
-async def test_t36_ack_before_commit_private_only(app, scope, provider, discord):
+async def test_t36_ack_before_commit_private_only(app, scope, provider, discord, clock):
     channel = AsyncMock()
 
     async def submit():
@@ -26,6 +26,7 @@ async def test_t36_ack_before_commit_private_only(app, scope, provider, discord)
     await app.interactions.handle(channel, submit)
     task = channel.finish_private.await_args.args[0]
     assert await app.interactions.petition(scope, "7", "12", "private text") == task
+    clock.advance(16 * 60)  # The interaction webhook is no longer a delivery option.
     provider.answers.append(ANSWER)
     assert await app.queue.run_one() == Outcome("completed", "answer")
     assert "好的" in await app.interactions.status(scope, "7", task)

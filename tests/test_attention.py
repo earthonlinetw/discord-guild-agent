@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 
 import pytest
 
@@ -165,6 +166,30 @@ async def test_update_task_by_version_or_refuse(app, provider, direct, scope, cl
         assert await app.attention.run_one() == ("UPDATE_TASK" if i == 0 else "not_found")
     rows = await app.store.rows("SELECT refs FROM tasks")
     assert len(rows) == 1 and len(unpack(rows[0]["refs"])) == 1
+
+
+async def test_t31_failure_between_route_and_disposition_rolls_back_and_recovers(
+    app, provider, direct, clock
+):
+    ref = await app.journal.accept(fragment(direct, 1))
+    clock.advance(2)
+    await app.store.write(
+        lambda t: t.run(
+            """CREATE TEMP TRIGGER interrupt_decision BEFORE INSERT ON decisions
+           BEGIN SELECT raise(ABORT, 'synthetic fault'); END"""
+        )
+    )
+    provider.answers.extend([decision(ref, "WAKE"), decision(ref, "WAKE")])
+    with pytest.raises(sqlite3.IntegrityError):
+        await app.attention.run_one()
+    assert not await app.store.rows("SELECT id FROM tasks")
+    assert await app.store.rows("SELECT state FROM deliveries") == [{"state": "claimed"}]
+    await app.store.write(lambda t: t.run("DROP TRIGGER interrupt_decision"))
+    clock.advance(51)
+    assert await app.attention.run_one() == "WAKE"
+    assert len(await app.store.rows("SELECT * FROM tasks")) == 1
+    assert len(await app.store.rows("SELECT * FROM decisions")) == 1
+    assert await app.store.rows("SELECT state FROM deliveries") == [{"state": "covered"}]
 
 
 async def test_t20_t33_dual_recipient_single_responder(app, scope, direct, provider, discord):

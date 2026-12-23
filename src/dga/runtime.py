@@ -315,8 +315,13 @@ class Runtime:
         if final.resolution == "acted":
             if not await self.store.read(
                 lambda tx: tx.scalar(
-                    "SELECT 1 FROM effects WHERE task=? AND state='verified'",
-                    (work.id,),
+                    """SELECT 1 WHERE (
+                       EXISTS(SELECT 1 FROM effects WHERE task=? AND state='verified')
+                       OR EXISTS(SELECT 1 FROM steps s JOIN runs r ON s.run=r.id
+                          WHERE r.task=? AND s.phase='tool' AND s.code IN ('success','already_satisfied')
+                          AND json_extract(s.metrics,'$.verified')=1))
+                       AND NOT EXISTS(SELECT 1 FROM effects WHERE task=? AND state!='verified')""",
+                    (work.id, work.id, work.id),
                 )
             ):
                 raise Blocked("unverified_claim")

@@ -83,6 +83,22 @@ async def test_t41_partial_bulk_never_repeats_verified_child(layout, build, scop
     assert denied.summary == "role_not_allowed"
 
 
+async def test_t41_layout_lost_receipt_recovers_without_repeating_parents(
+    layout, build, scope, discord
+):
+    app = await build()
+    w = await claim(app, scope)
+    args = {"nodes": layout, "apply": True}
+    discord.ambiguous = discord.timeout_after = True
+    unknown = await invoke(app, w, "propose_layout", args)
+    assert unknown.status == "partial" and len(discord.sent) == 2
+    assert [item["status"] for item in unknown.data["items"]].count("dependency_blocked") == 2
+    discord.ambiguous = discord.timeout_after = False
+    recovered = await invoke(app, w, "propose_layout", args)
+    assert recovered.verified and len(discord.sent) == 4
+    assert len({op for _, _, op in discord.sent}) == 4
+
+
 @pytest.mark.parametrize("name", ["create_channel", "create_forum_channel"])
 async def test_t19_age_restriction_creation_and_edit(name, layout, config, build, scope, discord):
     config["guilds"]["1"]["managed_channels"] = ["1001"]

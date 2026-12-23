@@ -101,7 +101,7 @@ class AgentClient(discord.Client):
             if not self.accepts(gid):
                 continue
             cfg = self.app.settings.guilds[gid]
-            for cid in cfg.channels:
+            for cid in dict.fromkeys([*cfg.channels, *cfg.managed_channels]):
                 channel = guild.get_channel_or_thread(int(cid))
                 if channel:
                     await self.app.journal.observe(gid, cid, "channel", channel_view(channel))
@@ -111,7 +111,7 @@ class AgentClient(discord.Client):
                     str(role.id),
                     "role",
                     {
-                        "permissions": str(role.permissions.value),
+                        "permissions": role.permissions.value,
                         "position": role.position,
                     },
                 )
@@ -203,6 +203,7 @@ class AgentClient(discord.Client):
         kind: str,
         body: str = "",
         revision: str = "",
+        own: bool = False,
     ) -> None:
         gid, cid = str(guild), str(channel)
         if not self.accepts(gid):
@@ -218,6 +219,7 @@ class AgentClient(discord.Client):
                 source_key=str(mid),
                 text=minimize(body, 6000),
                 revision=revision,
+                own=own,
             )
         )
 
@@ -234,6 +236,7 @@ class AgentClient(discord.Client):
             "message.edited",
             body,
             revision,
+            bool(data.get("author", {}).get("bot", False)),
         )
 
     async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
@@ -261,6 +264,21 @@ class AgentClient(discord.Client):
         g = self.app.settings.guilds[gid]
         if g.primary != self.agent or str(resource) == g.recovery_channel:
             return
+        if kind.startswith(("channel.", "thread.")) and (
+            str(resource) not in g.channels
+            and str(resource) not in g.managed_channels
+            and not await self.app.store.read(
+                lambda t: t.scalar(
+                    "SELECT 1 FROM layout_bindings WHERE guild=? AND resource=?",
+                    (gid, str(resource)),
+                )
+            )
+        ):
+            # Only an explicitly subscribed operations channel can receive a
+            # minimized change signal, not the ACL/member list of an unrelated room.
+            view = {k: v for k, v in view.items() if k in {"type", "deleted", "nsfw"}}
+            if not any(kind in c.events for c in g.channels.values()):
+                return
         if kind.startswith(("role.", "channel.", "thread.", "guild.")):
             await self.app.journal.observe(gid, str(resource), kind.split(".")[0], view)
         for cid, c in g.channels.items():
@@ -337,12 +355,42 @@ class AgentClient(discord.Client):
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
         delta = set(before.roles) ^ set(after.roles)
         if delta:
+            gid, user = str(after.guild.id), str(after.id)
+            if not self.accepts(gid) or self.app.settings.guilds[gid].primary != self.agent:
+                return
+            removed = {str(r.id) for r in delta if r not in after.roles}
+            if removed:
+                await self.app.store.write(
+                    lambda t: t.run(
+                        """UPDATE wakeups SET due=min(due,?) WHERE kind='case_review' AND state='scheduled'
+                       AND scope IN (SELECT scope FROM cases WHERE guild=? AND applicant=?
+                       AND phase IN ('trial','retained') AND role_id IN (SELECT value FROM json_each(?)))""",
+                        (t.now, gid, user, pack(sorted(removed))),
+                    )
+                )
+            own = False
+            if len(delta) == 1:
+                role = str(next(iter(delta)).id)
+                own = bool(
+                    await self.app.store.read(
+                        lambda t: t.scalar(
+                            """SELECT 1 FROM effects WHERE resource=? AND kind='case_role' AND state='verified'
+                       AND updated>=? AND code='attributed' AND json_extract(observed,'$.present')=?""",
+                            (
+                                f"{gid}:membership:{user}:{role}",
+                                t.now - 10,
+                                int(role not in removed),
+                            ),
+                        )
+                    )
+                )
             await self._change(
                 after.guild,
                 "member.updated",
                 after.id,
                 {"role_changes": len(delta)},
                 actor=str(after.id),
+                own=own,
             )
 
     async def on_audit_log_entry_create(self, entry: discord.AuditLogEntry) -> None:

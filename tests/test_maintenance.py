@@ -122,6 +122,33 @@ async def test_never_install_over_v1(tmp_path):
         await Store(path).open(create=True)
 
 
+async def test_t42_partial_first_install_retains_its_identity(tmp_path, monkeypatch):
+    from src.dga import store
+
+    db = tmp_path / "interruption.db"
+    original = store.apply_migration
+
+    def interrupt(conn, version, script, **kw):
+        if version == "002_attention":
+            raise RuntimeError("synthetic interruption")
+        return original(conn, version, script, **kw)
+
+    monkeypatch.setattr(store, "apply_migration", interrupt)
+    with pytest.raises(RuntimeError):
+        await Store(db).open(create=True, mode="shadow")
+    monkeypatch.setattr(store, "apply_migration", original)
+    with pytest.raises(Blocked, match="database_mode_mismatch"):
+        await Store(db).open(mode="live")
+    fresh = Store(db)
+    await fresh.open(mode="shadow")
+    try:
+        assert await fresh.read(lambda t: t.scalar("SELECT count(*) FROM dga_migrations")) == len(
+            list(store.MIGRATIONS.glob("*.sql"))
+        )
+    finally:
+        await fresh.close()
+
+
 async def test_retention_minimizes_evidence(app, direct, provider, clock):
     await app.journal.accept(direct)
     provider.answers.append({"resolution": "abstain"})

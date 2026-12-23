@@ -30,6 +30,8 @@ class Model(Contract):
     output_parameter: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
     retries: int = Field(default=2, ge=0, le=5)
     image_reserve: int = Field(default=4096, ge=1024, le=100000)
+    accepted_aliases: list[str] = Field(default_factory=list, max_length=12)
+    require_reported_model: bool = False
 
     @model_validator(mode="after")
     def limits(self) -> Self:

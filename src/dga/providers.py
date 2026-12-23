@@ -187,6 +187,12 @@ class Models:
             "status": "ok",
             "latency_ms": round((time.monotonic() - start) * 1000),
         }
+        if (model.require_reported_model and not reply.reported_model) or (
+            reply.reported_model
+            and reply.reported_model not in {model.name, *model.accepted_aliases}
+        ):
+            self.health[status_id]["status"] = "model_identity_mismatch"
+            raise Blocked("model_identity_mismatch")
         if reply.prompt > request.estimate:
             self.correction[(role, scope.agent)] = max(
                 self.correction.get((role, scope.agent), 1), reply.prompt / request.estimate

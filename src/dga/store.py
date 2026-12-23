@@ -134,7 +134,9 @@ class Tx:
         )
 
 
-def apply_migration(conn: sqlite3.Connection, version: str, script: str) -> None:
+def apply_migration(
+    conn: sqlite3.Connection, version: str, script: str, *, mode: str | None = None
+) -> None:
     """Execute repository-owned statements and version together, without executescript's commit."""
     checksum = hashlib.sha256(script.encode()).hexdigest()
     conn.execute("BEGIN IMMEDIATE")
@@ -154,6 +156,11 @@ def apply_migration(conn: sqlite3.Connection, version: str, script: str) -> None
                     statement = ""
             if statement.strip():
                 raise Blocked("incomplete_migration")
+            if version == "001_core" and mode:
+                # An interruption in a later migration must not leave the
+                # database unidentified or eligible to be opened as a different mode.
+                conn.execute("INSERT INTO meta VALUES('mode',?)", (mode,))
+                conn.execute("INSERT INTO meta VALUES('instance',?)", (uid(),))
             conn.execute("INSERT INTO dga_migrations VALUES(?,?)", (version, checksum))
         conn.commit()
     except BaseException:
@@ -227,7 +234,7 @@ class Store:
             if not scripts or applied - {s.stem for s in scripts}:
                 raise Blocked("unexpected_schema")
             for script in scripts:
-                apply_migration(conn, script.stem, script.read_text(encoding="utf-8"))
+                apply_migration(conn, script.stem, script.read_text(encoding="utf-8"), mode=mode)
             conn.execute("INSERT OR IGNORE INTO meta VALUES('mode',?)", (mode,))
             conn.execute("INSERT OR IGNORE INTO meta VALUES('instance',?)", (uid(),))
             self._db = conn

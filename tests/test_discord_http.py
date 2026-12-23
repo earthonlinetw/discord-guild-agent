@@ -1,15 +1,20 @@
 """Real HTTP adapter with a recording in-process transport, never real bot tokens."""
 
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
+import discord
 from src.dga.adapters.discord import DiscordTransport
+from src.dga.adapters.gateway import AgentClient, Clients
 from src.dga.adapters.rest import DiscordHTTP
 from src.dga.app import App
 from src.dga.config import Settings
 from src.dga.domain import Blocked, pack
+from src.dga.providers import ChatCompletions
 from src.dga.queue import enqueue
 
 
@@ -29,6 +34,7 @@ class BotAPI:
         ]
         self.target = {"user": {"id": "7"}, "roles": []}
         self.hooks = []
+        self.commands = []
         self.writes = []
         self.messages = []
         self.failure = None
@@ -43,6 +49,10 @@ class BotAPI:
                 return httpx.Response(self.failure, json={"retry_after": 9})
         if path == "/guilds/1":
             result = {"id": "1", "roles": self.roles, "owner_id": "99"}
+        elif path == "/applications/10/guilds/1/commands":
+            if r.method == "PUT":
+                self.commands = json.loads(r.content)
+            result = self.commands
         elif path == "/guilds/1/members/10":
             result = {"user": {"id": "10", "bot": True}, "roles": ["8"]}
         elif path == "/guilds/1/members/7":
@@ -125,6 +135,62 @@ async def live_shape(config, provider, clock):
         await api.close()
 
 
+async def test_t15_t16_t36_registered_apply_to_completion_and_silent_review(live_shape, clock):
+    app, recorder = live_shape
+    calls = []
+
+    def chat(request):
+        payload = json.loads(request.content)
+        assert payload["model"] == "fixture-main" and "tools" not in payload
+        case = json.loads(payload["messages"][1]["content"])["data"]
+        calls.append(case["task"])
+        ruling = {
+            "decision": "approve" if case["task"] == "assess" else "retain",
+            "reason": "private review",
+            "evidence_refs": case["event_ids"],
+        }
+        return httpx.Response(
+            200,
+            json={
+                "model": "fixture-main",
+                "usage": {"prompt_tokens": 409, "completion_tokens": 28},
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": pack(ruling)},
+                    }
+                ],
+            },
+        )
+
+    app.models.provider = ChatCompletions(httpx.MockTransport(chat))
+    client = AgentClient(app, "A")
+    guild = discord.Object(id=1)
+    interaction = SimpleNamespace(
+        guild_id=1,
+        channel_id=11,
+        user=SimpleNamespace(id=7),
+        id=404,
+        response=SimpleNamespace(defer=AsyncMock()),
+        edit_original_response=AsyncMock(),
+    )
+    apply = client.tree.get_command("admin", guild=guild).get_command("apply")
+    await apply.callback(interaction, "mod", "evidence")
+    interaction.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    key = (await app.store.rows("SELECT id FROM cases"))[0]["id"]
+    assert key in interaction.edit_original_response.await_args.kwargs["content"]
+    assert (await app.queue.run_one()).code == "approved"
+    assert (await app.queue.run_one()).code == "trial"
+    clock.advance(604801)
+    await app.tick()
+    status = client.tree.get_command("case", guild=guild).get_command("status")
+    await status.callback(interaction, key)
+    public = interaction.edit_original_response.await_args.kwargs["content"]
+    assert "retained" in public and "private review" not in public
+    assert calls == ["assess", "review"]
+    assert recorder.writes == [("PUT", "/guilds/1/members/7/roles/17")]
+
+
 async def test_t11_lost_response_nonce_and_no_second_wire_attempt(live_shape, direct, provider):
     app, recorder = live_shape
     recorder.lost = True
@@ -136,6 +202,24 @@ async def test_t11_lost_response_nonce_and_no_second_wire_attempt(live_shape, di
     assert msg["enforce_nonce"] and len(msg["nonce"]) <= 25
     assert msg["message_reference"]["message_id"] == direct.message_id
     assert msg["allowed_mentions"] == {"parse": [], "replied_user": False}
+
+
+async def test_command_registration_is_explicit_convergent_and_preserves_foreign_commands(
+    live_shape,
+):
+    app, recorder = live_shape
+    fleet = Clients()
+    fleet.bots["A"] = AgentClient(app, "A")
+    assert not recorder.writes
+    await fleet.request_sync(app)
+    assert (await app.queue.run_one()).state == "completed"
+    assert {"admin", "case", "stop", "resume"} <= {c["name"] for c in recorder.commands}
+    await fleet.request_sync(app)
+    assert (await app.queue.run_one()).state == "completed"
+    recorder.commands.append({"name": "foreign", "type": 1})
+    await fleet.request_sync(app)
+    assert (await app.queue.run_one()).code == "unmanaged_commands"
+    assert recorder.writes == [("PUT", "/applications/10/guilds/1/commands")]
 
 
 @pytest.mark.parametrize("code", [429, 500, 502, 504])
