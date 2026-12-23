@@ -74,6 +74,12 @@ class Authority:
             server,
         )
         result.require("view_channel", s.channel)
+        public = (
+            bool(result.allowed(set(), s.guild, s.channel) & flags(["view_channel"]))
+            and inventory[s.channel]["type"] != 12
+        )
+        if public != (policy.channels[s.channel].audience == "public"):
+            raise Blocked("audience_changed")
         return result
 
     def allowed(self, roles: set[str], user: str, channel: str | None = None) -> int:
@@ -136,8 +142,7 @@ class Authority:
         for channel in [None, *self.channels]:
             before = self.allowed(roles - {role}, user, channel)
             after = self.allowed(roles | {role}, user, channel)
-            added = after & ~before
-            if added & ~ceiling or (
+            if (before ^ after) & ~ceiling or (
                 channel and channel == self.policy.recovery_channel and before != after
             ):
                 raise Blocked("overwrite_drift")

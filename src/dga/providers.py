@@ -104,7 +104,7 @@ class ChatCompletions:
     async def complete(self, role: Role, model: Model, request: Request) -> Reply:
         if not model.endpoint:
             raise Blocked("model_unconfigured")
-        payload = {**request.payload(), "model": model.name, "max_tokens": model.output}
+        payload = {**request.payload(), "model": model.name, model.output_parameter: model.output}
         if model.json_mode:
             payload["response_format"] = {"type": "json_object"}
         headers = {"accept-encoding": "identity"}
@@ -153,7 +153,8 @@ class Models:
         scope = request.scope
         model = self.settings.model(role, scope.agent)
         if self.provider.external and (
-            self.settings.deployment != "live" or self.settings.audience(scope) not in model.data
+            (self.settings.deployment != "live" and not self.settings.local_shadow_inference)
+            or self.settings.audience(scope) not in model.data
         ):
             raise Blocked("provider_data_denied")
         if role != "main" and request.tools:

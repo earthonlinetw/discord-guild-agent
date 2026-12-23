@@ -26,6 +26,9 @@ async def dispatch(args: argparse.Namespace) -> Data:
         return inventory(args.source)
     cfg = load(args.config)
     if command == "check":
+        # Build the same registry and validate tool allowlists, without opening a store.
+        probe = App(cfg, SimDiscord(), Unconfigured())
+        await probe.close()
         return {
             "schema": "valid",
             "deployment": cfg.deployment,
@@ -54,6 +57,11 @@ async def dispatch(args: argparse.Namespace) -> Data:
             await app.store.write(lambda t: retention(t, cfg.limits.retention_days))
             await app.store.write(release_restored)
             return {"review": "recorded", "admission": "stopped", "old_tasks": "held"}
+        if command == "resume-offline":
+            if not args.reviewed:
+                raise Blocked("review_required")
+            await app.queue.control("*", False)
+            return {"global_admission": "resumed", "cancelled_tasks": "unchanged"}
         if command == "mirror":
             return {"admitted": await mirror(app, args.source), "live": False}
         if command == "cleanup":
@@ -83,6 +91,7 @@ def parser() -> argparse.ArgumentParser:
         "backup",
         "restore",
         "review-restore",
+        "resume-offline",
         "mirror",
         "stop",
         "cleanup",
@@ -116,6 +125,12 @@ def parser() -> argparse.ArgumentParser:
                 "--reconciled",
                 action="store_true",
                 help="Confirm manual review of effects and erasure records",
+            )
+        if name == "resume-offline":
+            p.add_argument(
+                "--reviewed",
+                action="store_true",
+                help="Confirm review of pending work before lifting global stop",
             )
     return cli
 

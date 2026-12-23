@@ -10,7 +10,8 @@ from typing import Protocol
 from weakref import WeakValueDictionary
 
 from .config import Guild
-from .domain import Blocked, Data, Result, Scope, Work, pack, uid, unpack
+from .domain import Blocked, Data, Event, Result, Scope, Work, pack, uid, unpack
+from .journal import record
 from .queue import Queue, guard
 from .store import Tx
 
@@ -144,6 +145,28 @@ class Effects:
             or work.payload.get("reply_owner", s.agent) != s.agent
         ):
             raise Blocked("read_only")
+        # A name/topic/nickname can itself publish untrusted content. Private
+        # operations are not authority to relay arbitrary prose to the guild.
+        guild_visible = action.kind in {
+            "create_category",
+            "create_channel",
+            "create_stage_channel",
+            "create_voice_channel",
+            "create_forum_channel",
+            "propose_layout",
+            "edit_guild",
+            "change_nickname",
+            "create_scheduled_event",
+            "create_role",
+            "edit_role",
+            "create_emoji",
+        } or (
+            action.kind == "edit_channel"
+            and action.target != s.channel
+            and any(k in action.params for k in ("name", "topic", "tags"))
+        )
+        if guild_visible and (cfg.audience(s) != "public" or not cfg.channel(s).publish):
+            raise Blocked("publication_denied")
         if action.kind == "operator_sync":
             if work.kind != "operator_sync" or action.target != s.guild or s.case:
                 raise Blocked("protected_control")
@@ -193,10 +216,50 @@ class Effects:
         self.allowed(work, action)
         resource = f"{work.scope.guild}:{action.target}"
         if action.kind in {"send_message", "reply_message"}:
+            # A tool send and a later final response refer to one delivery
+            # obligation, even if the model changes the provider call ID.
+            if work.kind in {"direct", "chat", "watch"}:
+                slot = "answer:" + (work.refs[-1] if work.refs else work.id)
             resource += f":{work.id}:{slot}"
+        elif action.params.get("message_id"):
+            resource += ":message:" + action.params["message_id"]
         lock = self._locks.setdefault(resource, asyncio.Lock())
         async with lock:
-            return await self._execute(work, slot, action, resource, validate)
+            result = await self._execute(work, slot, action, resource, validate)
+            if (
+                result.verified
+                and result.effect_id
+                and self.settings.channel(work.scope).content
+                and action.kind in {"send_message", "reply_message"}
+            ):
+                effect = result.effect_id
+
+                def remember(tx: Tx) -> None:
+                    # A verified reply is scoped evidence, not a second Gateway
+                    # trigger. Do not reconstitute previously retracted content.
+                    if tx.scalar(
+                        """SELECT 1 FROM dependencies x JOIN deliveries d ON x.event=d.event
+                           WHERE x.task=? AND d.scope=? AND d.revoked""",
+                        (work.id, work.scope.key),
+                    ) or tx.scalar(
+                        "SELECT 1 FROM retractions WHERE guild=? AND channel=? AND message_id=?",
+                        (work.scope.guild, work.scope.channel, result.data.get("id")),
+                    ):
+                        return
+                    evt = Event(
+                        scope=work.scope,
+                        kind="agent.reply",
+                        source="runtime",
+                        source_key=effect,
+                        at=tx.now,
+                        cause=work.id,
+                        correlation=effect,
+                        message_id=result.data.get("id"),
+                    )
+                    record(tx, evt, "assistant", body=action.params["content"], available=tx.now)
+
+                await self.store.write(remember)
+            return result
 
     async def _execute(
         self,
@@ -224,17 +287,29 @@ class Effects:
             )
         op = prior["id"] if prior else uid()
         await self.store.write(lambda tx: charge(tx, work, self.queue))
-        observed = await self.transport.inspect(s, action, op, prior["receipt"] if prior else "")
+        uncertain = prior and prior["state"] in {"dispatching", "unknown"}
+        message = action.kind in {"send_message", "reply_message"}
+        receipt_hint = prior["receipt"] if prior else ""
+        if uncertain and message and not receipt_hint:
+            receipt_hint = "lookup"
+        observed = await self.transport.inspect(s, action, op, receipt_hint)
         if action.kind == "case_role":
             check_role(self.settings.guild(s), action, observed)
             if validate is None:
                 raise Blocked("case_binding_required")
-        uncertain = prior and prior["state"] in {"dispatching", "unknown"}
 
         def prepare(tx: Tx) -> None:
             guard(tx, work)
             if validate:
                 validate(tx)
+            if not observed.satisfied and tx.scalar(
+                """SELECT 1 FROM effects e JOIN steps s ON s.ref=e.id AND s.phase='verify'
+                   WHERE e.resource=? AND e.task!=? AND e.state='verified' AND s.seq>(
+                       SELECT min(seq) FROM steps WHERE run=? AND phase='perceive'
+                   ) LIMIT 1""",
+                (resource, work.id, work.run),
+            ):
+                raise Blocked("concurrent_change")
             if tx.scalar(
                 "SELECT 1 FROM effects WHERE resource=? AND id!=? AND state IN ('dispatching','prepared','unknown')",
                 (resource, op),
@@ -327,10 +402,16 @@ class Effects:
                     (receipt, op, work.id, work.generation),
                 )
             )
+        retry_after = 0.0
         try:
-            current = await self.transport.inspect(s, action, op, receipt)
+            current = await self.transport.inspect(
+                s, action, op, receipt or ("lookup" if message else "")
+            )
             if action.kind == "case_role":
                 check_role(self.settings.guild(s), action, current)
+        except Blocked as exc:
+            current = Observation()
+            retry_after = exc.retry_after
         except Exception:
             current = Observation()
         if current.satisfied:
@@ -342,7 +423,9 @@ class Effects:
                 "attributed" if current.attributed else "unattributed",
                 current,
             )
-        return await self._settle(work, op, attempt, "unknown", "reconciliation_required", current)
+        return await self._settle(
+            work, op, attempt, "unknown", "reconciliation_required", current, retry_after
+        )
 
     async def _settle(
         self,

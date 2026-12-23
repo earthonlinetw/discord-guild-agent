@@ -123,6 +123,8 @@ def channel_request(auth: Authority, action: Action) -> tuple[str, str, Data | N
         tags = auth.channels.get(target or "", {}).get("available_tags", [])
         lookup = {t["name"]: t for t in tags}
         body["available_tags"] = [lookup.get(name, {"name": name}) for name in body.pop("tags")]
+    if body.get("type") == 4:
+        body.pop("parent_id", None)
     if target:
         body.pop("type", None)
         return "PATCH", f"/channels/{target}", body

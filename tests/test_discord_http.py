@@ -16,7 +16,12 @@ from src.dga.queue import enqueue
 class BotAPI:
     def __init__(self):
         self.channel = {"id": "11", "guild_id": "1", "type": 0, "name": "test", "nsfw": False}
-        self.channels = [self.channel, {**self.channel, "id": "111", "name": "recovery"}]
+        self.channels = [
+            self.channel,
+            {**self.channel, "id": "12", "name": "public"},
+            {**self.channel, "id": "111", "name": "recovery"},
+        ]
+        self.channel["permission_overwrites"] = [{"id": "1", "deny": "1024", "allow": "0"}]
         self.roles = [
             {"id": "1", "position": 0, "permissions": "1024"},
             {"id": "8", "position": 10, "permissions": "8"},
@@ -103,6 +108,7 @@ async def live_shape(config, provider, clock):
         roles={"mod": {"role_id": "17", "eligibility": "fixture", "permission_ceiling": 0}},
     )
     g["channels"]["11"].update(operations=True, audience="private")
+    g["channels"]["12"].update(operations=True, audience="public")
     for m in config["models"].values():
         m.update(endpoint="https://mock.invalid/v1", data=["private", "case"])
     cfg = Settings.model_validate(config)
@@ -167,6 +173,7 @@ async def test_t35_webhook_secret_does_not_enter_effects_or_tool_views(live_shap
 
 async def test_t19_forum_real_request_schema_and_readback(live_shape, scope):
     app, recorder = live_shape
+    scope = scope.model_copy(update={"channel": "12"})
     await app.store.write(lambda t: enqueue(t, scope, "scheduled", "one", "test"))
     w = await app.store.write(app.queue.claim)
     create = await call(
@@ -191,7 +198,9 @@ async def test_t16_t37_real_effective_overwrite_check(live_shape, scope, provide
     )
     assert (await app.queue.run_one()).code == "approved"
     if drift:
-        recorder.channels[1]["permission_overwrites"] = [{"id": "17", "allow": "2048", "deny": "0"}]
+        recorder.channels[-1]["permission_overwrites"] = [
+            {"id": "17", "allow": "2048", "deny": "0"}
+        ]
     outcome = await app.queue.run_one()
     if drift:
         assert outcome.code == "overwrite_drift" and not recorder.writes
@@ -210,3 +219,22 @@ async def test_t39_unarmed_does_not_dispatch(live_shape, scope, direct, provider
     assert not recorder.writes
     with pytest.raises(Blocked):
         await app.effects.transport.api.get(scope, "/channels/11/../../other/")
+
+
+async def test_private_evidence_cannot_publish_guild_visible_metadata(live_shape, scope):
+    app, recorder = live_shape
+    await app.store.write(lambda t: enqueue(t, scope, "scheduled", "one", "fixture"))
+    w = await app.store.write(app.queue.claim)
+    result = await call(
+        app, w, "create_forum_channel", {"name": "private text", "nsfw": False}, "1"
+    )
+    assert result.summary == "publication_denied" and not recorder.writes
+
+
+async def test_publication_rechecks_live_audience_after_gateway_cache(live_shape, direct, provider):
+    app, recorder = live_shape
+    recorder.channel["permission_overwrites"] = []
+    await app.journal.accept(direct)
+    provider.answers.append({"resolution": "answer", "message": "must not send"})
+    assert (await app.queue.run_one()).code == "audience_changed"
+    assert not recorder.writes

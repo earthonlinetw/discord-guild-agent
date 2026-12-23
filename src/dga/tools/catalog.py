@@ -90,6 +90,16 @@ class Catalog:
         self.tools: dict[str, Spec] = {}
         self.add(
             Spec(
+                "get_state",
+                "core",
+                "Inspect this scope's last observation and outstanding obligations.",
+                Empty,
+                self.state,
+                core=True,
+            )
+        )
+        self.add(
+            Spec(
                 "discover_tools",
                 "core",
                 "Load matching tool schemas for the next round.",
@@ -239,6 +249,35 @@ class Catalog:
                 "checkpoint": unpack(row["checkpoint"]),
             },
         )
+
+    async def state(self, work: Work, args: Data, slot: str) -> Result:
+        def read(tx: Tx) -> Data:
+            guard(tx, work)
+            s = work.scope
+            channel = tx.one(
+                "SELECT snapshot,observed,stale,version FROM world WHERE guild=? AND resource=?",
+                (s.guild, s.channel),
+            )
+            if channel:
+                view = unpack(channel.pop("snapshot"))
+                channel.update(
+                    {k: view[k] for k in ("type", "nsfw", "parent_id", "tags") if k in view}
+                )
+            return {
+                "scope": s.key,
+                "channel": channel,
+                "policy_version": self.settings.guild(s).policy_version,
+                "wakes": tx.all(
+                    "SELECT id,kind,due FROM wakeups WHERE scope=? AND state='scheduled' ORDER BY due LIMIT 8",
+                    (s.key,),
+                ),
+                "watches": tx.all(
+                    "SELECT id,kind,expires FROM watches WHERE scope=? AND NOT cancelled AND expires>? LIMIT 8",
+                    (s.key, tx.now),
+                ),
+            }
+
+        return Result("success", "scoped_state", await self.store.read(read))
 
     async def retrieve(self, work: Work, args: Data, slot: str) -> Result:
         def read(tx: Tx) -> Data:

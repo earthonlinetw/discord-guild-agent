@@ -36,7 +36,8 @@ private evidence or fabricate success. Only verified receipts establish effects.
 reasoning or filler. Use discover_tools to load a group; use record_plan before complex work.
 Respond to the user in their language. Finish with one JSON object:
 {"resolution":"answer|decline|abstain|acted","message":"concise answer or empty string"}.
-Use answer/decline for a message, abstain for silence, acted only with verified effect evidence."""
+Use answer/decline for a message, abstain for silence, acted only with verified effect evidence.
+After sending a message via a tool, finish with acted and an empty message; do not send twice."""
 
 
 class Final(Contract):
@@ -160,7 +161,12 @@ class Runtime:
                 tx.run("UPDATE runs SET compactions=compactions+1 WHERE id=?", (work.run,))
 
         await self.store.write(reserve)
-        reply = await self.models.infer(role, request)
+        try:
+            reply = await self.models.infer(role, request)
+        except Blocked as exc:
+            if exc.retry_after and work.attempt > model.retries:
+                raise Blocked("provider_retry_budget") from None
+            raise
 
         def usage(tx: Tx) -> int:
             guard(tx, work)

@@ -88,6 +88,11 @@ class Tx:
     def revoke_derivatives(self) -> None:
         # A dependency survives compaction, branching, scheduling and a restart.
         self.run(
+            """UPDATE deliveries SET excerpt='',revoked=1,state='revoked' WHERE purpose='assistant'
+               AND event IN (SELECT e.id FROM events e JOIN dependencies x ON e.cause=x.task
+               JOIN deliveries d ON d.event=x.event WHERE d.scope=deliveries.scope AND d.revoked)"""
+        )
+        self.run(
             """DELETE FROM tool_outputs WHERE task IN
                (SELECT x.task FROM dependencies x JOIN deliveries d ON d.event=x.event
                 JOIN tasks t ON t.id=x.task AND d.scope=t.scope WHERE d.revoked=1)"""

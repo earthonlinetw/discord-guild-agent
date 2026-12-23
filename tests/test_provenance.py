@@ -73,3 +73,30 @@ async def test_large_result_is_retrievable_only_by_owner_task(app, provider, dir
     other = await app.store.write(app.queue.claim)
     with pytest.raises(Blocked):
         await app.catalog.retrieve(other, args, "retrieve")
+
+
+async def test_recent_verified_reply_is_scoped_and_retractable(app, direct, provider):
+    await app.journal.accept(direct)
+    provider.answers.append({"resolution": "answer", "message": "first-response-marker"})
+    await app.queue.run_one()
+    for i in (32, 33):
+        if i == 33:
+            await app.journal.accept(
+                direct.model_copy(update={"kind": "message.deleted", "direct": False})
+            )
+        await app.journal.accept(
+            direct.model_copy(update={"source_key": str(i), "message_id": str(i)})
+        )
+        provider.answers.append({"resolution": "abstain"})
+        await app.queue.run_one()
+        assert ("first-response-marker" in str(provider.inputs[-1][1].messages)) == (i == 32)
+
+
+async def test_invalid_final_can_be_reconsidered_after_resume(app, provider, scope, direct):
+    await app.journal.accept(direct)
+    provider.answers.extend([Reply("not a resolution"), {"resolution": "decline", "message": "No"}])
+    assert (await app.queue.run_one()).code == "invalid_resolution"
+    task_id = (await app.store.rows("SELECT id FROM tasks"))[0]["id"]
+    await app.queue.manage(scope, task_id, "resume")
+    assert (await app.queue.run_one()).code == "decline"
+    assert len(provider.inputs) == 2

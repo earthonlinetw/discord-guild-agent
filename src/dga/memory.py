@@ -105,15 +105,22 @@ class Memory:
         query = w.goal + " " + " ".join(e["excerpt"] for e in evidence(t, s, w.refs))
         blocks = [Block.evidence(s, "note", r["id"], r, 50) for r in lookup(t, s, query)]
         recent = t.all(
-            """SELECT e.id,e.event_at,d.excerpt FROM deliveries d JOIN events e ON e.id=d.event
+            """SELECT e.id,e.kind,e.event_at,d.excerpt FROM deliveries d JOIN events e ON e.id=d.event
                JOIN sessions x ON x.scope=d.scope WHERE d.scope=? AND NOT d.revoked
-               AND e.kind='message.created' AND e.received>x.cleared AND d.excerpt!=''
+               AND e.kind IN ('message.created','agent.reply') AND e.received>x.cleared AND d.excerpt!=''
+               AND (e.cause IS NULL OR e.cause!=?)
                AND d.event NOT IN (SELECT value FROM json_each(?))
                ORDER BY e.seq DESC LIMIT 8""",
-            (s.key, pack(w.refs)),
+            (s.key, w.id, pack(w.refs)),
         )
         blocks.extend(
-            Block.evidence(s, "conversation", r["id"], r["excerpt"][:500], 40)
+            Block.evidence(
+                s,
+                "conversation",
+                r["id"],
+                {"kind": r["kind"], "text": r["excerpt"][:500], "at": r["event_at"]},
+                40,
+            )
             for r in reversed(recent)
         )
         return blocks

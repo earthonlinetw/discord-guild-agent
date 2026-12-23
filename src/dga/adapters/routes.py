@@ -26,10 +26,11 @@ async def messages(
     if name in {"send_message", "reply_message"}:
         auth.require("send_messages_in_threads" if thread else "send_messages", s.channel)
         auth.require("read_message_history", s.channel)
-        if receipt:
-            rows = [await api.get(s, base + "/" + receipt)]
-        else:
+        rows: list[Data] = []
+        if receipt == "lookup":
             rows = await api.get(s, base, {"limit": 25})
+        elif receipt:
+            rows = [await api.get(s, base + "/" + receipt)]
         for row in rows:
             if (
                 row["author"]["id"] == auth.bot

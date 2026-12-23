@@ -27,6 +27,7 @@ class Model(Contract):
     concurrency: int = Field(default=2, ge=1, le=32)
     timeout: float = Field(default=45, gt=0, le=300)
     json_mode: bool = False
+    output_parameter: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
     retries: int = Field(default=2, ge=0, le=5)
     image_reserve: int = Field(default=4096, ge=1024, le=100000)
 
@@ -71,6 +72,37 @@ class Channel(Contract):
     research: bool = False
     operations: bool = False
     events: list[str] = Field(default_factory=lambda: ["message.created"])
+
+    @model_validator(mode="after")
+    def supported(self) -> Self:
+        kinds = {
+            "message.created",
+            "message.edited",
+            "message.deleted",
+            "channel.created",
+            "channel.updated",
+            "channel.deleted",
+            "thread.created",
+            "thread.updated",
+            "thread.deleted",
+            "role.created",
+            "role.updated",
+            "role.deleted",
+            "guild.updated",
+            "member.joined",
+            "member.left",
+            "member.updated",
+            "audit.created",
+        }
+        if not set(self.events) <= kinds:
+            raise ValueError("unsupported gateway subscription")
+        if any(not k.startswith("message.") for k in self.events) and (
+            not self.operations or self.audience != "private"
+        ):
+            raise ValueError("guild events require a private operations channel")
+        if self.research and self.audience != "public":
+            raise ValueError("research requires an explicitly public channel")
+        return self
 
 
 class Grant(Contract):
@@ -206,6 +238,7 @@ class Settings(Contract):
     database: str = "data/v2.db"
     timezone: str = "UTC"
     armed_guilds: list[Snowflake] = Field(default_factory=list)
+    local_shadow_inference: bool = False
     agents: dict[Name, Persona] = Field(min_length=1)
     guilds: dict[Snowflake, Guild] = Field(min_length=1)
     models: dict[Role, Model]
@@ -230,6 +263,18 @@ class Settings(Contract):
             raise ValueError("only live instances may be armed")
         if not set(self.armed_guilds) <= self.guilds.keys():
             raise ValueError("unknown guild")
+        if self.local_shadow_inference:
+            enabled = [
+                *self.models.values(),
+                *(m for a in self.agents.values() for m in (a.main, a.council) if m),
+            ]
+            if self.deployment != "shadow" or any(
+                urlsplit(m.endpoint).hostname not in {"127.0.0.1", "::1"} or not m.data
+                for m in enabled
+            ):
+                raise ValueError("shadow providers must be approved numeric loopback endpoints")
+            if self.web.enabled:
+                raise ValueError("no web egress in shadow")
         if self.deployment == "live":
             bot_ids = [p.bot_id for p in self.agents.values() if p.bot_id]
             if len(set(bot_ids)) != len(bot_ids) or len(set(self.armed_guilds)) != len(

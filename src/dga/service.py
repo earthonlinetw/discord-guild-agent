@@ -42,6 +42,7 @@ def preflight(cfg: Settings, armed: list[str], sync: bool) -> None:
                     credential(agent.bot_token_env)
             if g.roles and "case" not in cfg.model("main", g.primary).data:
                 raise Blocked("case_model_not_approved")
+    if cfg.deployment == "live" or cfg.local_shadow_inference:
         for m in [
             *cfg.models.values(),
             *(m for a in cfg.agents.values() for m in (a.main, a.council) if m),
@@ -112,7 +113,7 @@ async def serve(cfg: Settings, armed: list[str], sync: bool = False) -> None:
     app = App(
         cfg,
         DiscordTransport(cfg, api, clients.ready, clients.voice) if api else SimDiscord(),
-        ChatCompletions() if live else Unconfigured(),
+        ChatCompletions() if live or cfg.local_shadow_inference else Unconfigured(),
     )
     stop = asyncio.Event()
     dashboard = None

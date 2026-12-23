@@ -98,3 +98,42 @@ async def test_t39_shadow_cannot_publish(config, build, direct, provider, discor
     assert not discord.sent
     with pytest.raises(Blocked):
         await app.queue.manage(direct.scope, "nonexistent", "pause")
+
+
+async def test_t09_two_stale_plans_do_not_overwrite_one_another(
+    config, build, scope, discord, monkeypatch
+):
+    config["guilds"]["1"]["tools"] = ["ensure_channel"]
+    config["guilds"]["1"]["channels"]["11"]["operations"] = True
+    app = await build()
+    for agent in ("A", "B"):
+        s = scope.model_copy(update={"agent": agent})
+        await app.store.write(
+            lambda t, target=s: enqueue(t, target, "scheduled", target.key, "test")
+        )
+    first = await app.store.write(app.queue.claim)
+    stale = await app.store.write(app.queue.claim)
+
+    async def inspect(s, action, op, receipt):
+        return Observation(op in discord.remote, bool(receipt), {"id": "12"})
+
+    monkeypatch.setattr(discord, "inspect", inspect)
+    assert (
+        await app.effects.perform(first, "1", Action("ensure_channel", "12", {"name": "alpha"}))
+    ).ok
+    with pytest.raises(Blocked, match="concurrent_change"):
+        await app.effects.perform(stale, "1", Action("ensure_channel", "12", {"name": "beta"}))
+    assert len(discord.sent) == 1
+
+
+async def test_t11_single_publication_per_request_even_with_new_call_id(app, discord, direct):
+    await app.journal.accept(direct)
+    w = await app.store.write(app.queue.claim)
+    action = Action("send_message", "11", {"content": "hello"})
+    assert (await app.effects.perform(w, "call-a", action)).verified
+    assert (await app.effects.perform(w, "call-b", action)).status == "already_satisfied"
+    with pytest.raises(Blocked, match="intent_changed"):
+        await app.effects.perform(
+            w, "call-c", Action("send_message", "11", {"content": "different"})
+        )
+    assert len(discord.sent) == 1

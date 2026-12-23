@@ -340,6 +340,14 @@ class Queue:
                 (work.id,),
             )
             outcome = Outcome("retry_scheduled", "new_evidence")
+        if outcome.code in {"invalid_resolution", "unverified_claim", "empty_answer"}:
+            # A malformed terminal message has no effect to resume. Keep it
+            # as evidence, but let a later operator resume re-infer.
+            tx.run(
+                """UPDATE turns SET done=1 WHERE task=? AND done=0
+                   AND json_type(request,'$.tool_calls') IS NULL""",
+                (work.id,),
+            )
         if outcome.state == "retry_scheduled" and work.attempt >= self.settings.limits.runs:
             outcome = Outcome("blocked", "run_budget")
         tx.run(

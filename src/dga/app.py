@@ -9,7 +9,7 @@ from .artifacts import Artifacts
 from .attention import Attention
 from .config import Settings
 from .council import Council
-from .domain import Clock
+from .domain import Blocked, Clock
 from .effects import Effects, Transport
 from .governance import Governance
 from .interactions import Interactions
@@ -56,6 +56,10 @@ class App:
         skills.register(self.catalog)
         self.research = Research(self.catalog)
         self.artifacts = Artifacts(self.catalog)
+        if settings.deployment == "live":
+            for guild in settings.guilds.values():
+                if set(guild.tools) - self.catalog.tools.keys():
+                    raise Blocked("unknown_capability")
 
     async def open(self, *, create: bool = False) -> None:
         await self.store.open(create=create, mode=self.settings.deployment)
