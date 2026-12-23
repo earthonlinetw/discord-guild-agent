@@ -149,7 +149,7 @@ class Catalog:
             or work.payload.get("reply_owner", work.scope.agent) != work.scope.agent
         ) and spec.impact != "read":
             return False
-        if work.scope.case and spec.group not in {"core", "cases"}:
+        if work.scope.case and spec.group not in {"core", "cases", "artifacts"}:
             return False
         if (
             spec.group

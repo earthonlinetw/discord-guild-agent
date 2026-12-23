@@ -80,6 +80,29 @@ class DiscordTransport:
             return {"ids": self.voice(scope)[:25]}
         return await query(self.api, scope, kind, params)
 
+    async def attachment(
+        self, scope: Scope, message: str, attachment: str, limit: int
+    ) -> tuple[str, str, bytes]:
+        from ..artifacts import filename
+        from ..web import PublicFetch
+
+        if not self.settings.channel(scope).attachments or not await self.access(scope, ""):
+            raise Blocked("attachment_denied")
+        current = await self.api.get(scope, f"/channels/{scope.channel}/messages/{message}")
+        if current.get("channel_id") != scope.channel or current["id"] != message:
+            raise Blocked("not_found")
+        for row in current.get("attachments", []):
+            if row["id"] != attachment:
+                continue
+            filename(row["filename"])
+            if row["size"] > limit:
+                raise Blocked("file_too_large")
+            page = await PublicFetch().attachment(row["url"], scope.channel, attachment, limit)
+            if row["size"] != len(page.body):
+                raise Blocked("attachment_changed")
+            return row["filename"], page.mime, page.body
+        raise Blocked("not_found")
+
     async def inspect(self, scope: Scope, action: Action, op: str, receipt: str) -> Observation:
         if not await self.access(scope, ""):
             raise Blocked("discord_unavailable", 5)

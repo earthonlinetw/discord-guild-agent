@@ -19,7 +19,7 @@ refer to **synthetic** inputs. Nothing here certifies an operator's guild.
   Operational limitations and intentionally narrowed tools are release notes,
   not a promise that every old signature is still executable.
 - [x] 5. Structured Council, delegation, policy and measurable objectives.
-- [ ] 6. Public research and versioned artifacts with independent disclosure gates.
+- [x] 6. Public research and versioned artifacts with independent disclosure gates.
 - [ ] 7. Dashboard, composition, cutover runbook, release-gate evidence.
 
 ## Baseline
@@ -113,3 +113,13 @@ transcript. A callback lets the owner decide and use the normal executor.
 Ordinary policy revisions also require a separate, scoped enactment; they
 cannot alter protected settings. Recurring objectives have an expiry, maximum
 count and cadence, with missed occurrences coalesced into one.
+
+**ADR-08 — conservative egress.** Configured SearXNG is an operator-selected
+search endpoint. Only explicitly public research scopes can issue minimal
+queries grounded in a public brief. Public fetch separately checks every
+redirect, pins the DNS set into the connector, checks the selected numeric
+socket destination, rejects content encodings, and bounds bytes and time.
+The sanctioned Discord attachment path requires journal provenance and a
+fresh message check. Text artifacts use generated blob IDs, immutable
+versions, compare-and-swap metadata and authenticated dashboard exports;
+no arbitrary host paths, archives or executable plugins.

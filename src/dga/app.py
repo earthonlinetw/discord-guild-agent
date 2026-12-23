@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 
+from .artifacts import Artifacts
 from .attention import Attention
 from .config import Settings
 from .council import Council
@@ -24,6 +25,7 @@ from .tools import attention as attention_tools
 from .tools import skills
 from .tools.catalog import Catalog
 from .tools.discord import DiscordTools
+from .web import Research
 
 
 class App:
@@ -48,9 +50,16 @@ class App:
         self.objectives = Objectives(settings, self.scheduler, self.journal)
         self.discord_tools = DiscordTools(self.catalog)
         skills.register(self.catalog)
+        self.research = Research(self.catalog)
+        self.artifacts = Artifacts(self.catalog)
 
     async def open(self, *, create: bool = False) -> None:
         await self.store.open(create=create, mode=self.settings.deployment)
+        try:
+            await self.artifacts.initialize(create)
+        except BaseException:
+            await self.store.close()
+            raise
 
     async def close(self) -> None:
         await self.store.close()

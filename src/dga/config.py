@@ -171,6 +171,7 @@ class Files(Contract):
     root: str = "data/v2-artifacts"
     max_bytes: int = Field(default=1_000_000, ge=1, le=10_485_760)
     scope_bytes: int = Field(default=10_000_000, ge=1, le=104_857_600)
+    allow_shared: bool = False
 
 
 class Web(Contract):
@@ -179,6 +180,9 @@ class Web(Contract):
     max_bytes: int = Field(default=1_000_000, ge=1, le=3_000_000)
     max_results: int = Field(default=8, ge=1, le=20)
     ttl: int = Field(default=3600, ge=1, le=86400)
+    max_calls: int = Field(default=6, ge=1, le=25)
+    domains: list[str] = Field(default_factory=list, max_length=32)
+    topics: list[Reason] = Field(default_factory=list, max_length=48)
 
     @model_validator(mode="after")
     def check(self) -> Self:

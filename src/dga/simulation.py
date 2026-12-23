@@ -67,6 +67,15 @@ class SimDiscord:
         self.channels: dict[tuple[str, str], Data] = {}
         self.reject_nsfw = False
         self.refused_members: set[str] = set()
+        self.attachments: dict[tuple[str, str, str], tuple[str, str, bytes]] = {}
+
+    async def attachment(
+        self, scope: Scope, message: str, attachment: str, limit: int
+    ) -> tuple[str, str, bytes]:
+        found = self.attachments.get((scope.key, message, attachment))
+        if not found:
+            raise Blocked("not_found")
+        return found
 
     async def query(self, scope: Scope, kind: str, params: Data) -> Data:
         from .tools.channels import snapshot
