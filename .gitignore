@@ -1,4 +1,5 @@
 .venv/
+.venv-v2/
 .env
 .env.*
 .codeaw-uploads/

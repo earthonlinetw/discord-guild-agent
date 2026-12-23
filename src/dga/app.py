@@ -1,0 +1,44 @@
+"""Composition root used by replay, the daemon and integration tests alike."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+
+from .config import Settings
+from .domain import Clock
+from .effects import Effects, Transport
+from .interactions import Interactions
+from .journal import Journal
+from .providers import Models, Provider
+from .queue import Queue
+from .runtime import Runtime
+from .scheduler import Scheduler
+from .store import Store
+from .tools.catalog import Catalog
+
+
+class App:
+    def __init__(
+        self, settings: Settings, transport: Transport, provider: Provider, clock: Clock = time.time
+    ):
+        self.settings = settings
+        self.store = Store(settings.database, clock)
+        self.queue = Queue(self.store, settings)
+        self.effects = Effects(self.queue, transport)
+        self.journal = Journal(self.store, settings)
+        self.scheduler = Scheduler(self.store, settings)
+        self.models = Models(settings, provider)
+        self.catalog = Catalog(self.effects)
+        self.runtime = Runtime(self.effects, self.models, self.catalog)
+        self.interactions = Interactions(self.queue)
+
+    async def open(self, *, create: bool = False) -> None:
+        await self.store.open(create=create, mode=self.settings.deployment)
+
+    async def close(self) -> None:
+        await self.store.close()
+
+    async def tick(self) -> None:
+        await self.scheduler.tick()
+        await asyncio.gather(*(self.queue.run_one() for _ in range(self.settings.limits.workers)))

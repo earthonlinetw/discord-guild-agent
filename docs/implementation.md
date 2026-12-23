@@ -8,7 +8,8 @@ refer to **synthetic** inputs. Nothing here certifies an operator's guild.
 
 - [x] 0. Capture the v1 registration surface, known counterexamples, migration
   and backup rehearsal. Establish an offline CI lane.
-- [ ] 1. One durable request, scoped controls, dispatch fence, crash recovery.
+- [x] 1. One durable request, scoped controls, dispatch fence, crash recovery
+  (synthetic transport; repeat for live adapter and additional tools).
 - [ ] 2. Direct vs ordinary attention; scheduling; immutable, bounded inference.
 - [ ] 3. Private application → decision → verified role → due review.
 - [ ] 4. Scoped Discord tools, registry parity, layout diff and convergence.
