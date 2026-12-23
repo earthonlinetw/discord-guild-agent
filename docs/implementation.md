@@ -18,7 +18,7 @@ refer to **synthetic** inputs. Nothing here certifies an operator's guild.
 - [x] 4. Scoped Discord tools, registry inventory, layout diff and convergence.
   Operational limitations and intentionally narrowed tools are release notes,
   not a promise that every old signature is still executable.
-- [ ] 5. Structured Council, delegation, policy and measurable objectives.
+- [x] 5. Structured Council, delegation, policy and measurable objectives.
 - [ ] 6. Public research and versioned artifacts with independent disclosure gates.
 - [ ] 7. Dashboard, composition, cutover runbook, release-gate evidence.
 
@@ -104,3 +104,12 @@ dashboard never receives the client, token or raw HTTP payload. An unknown
 create without an attributable ID is blocked; a name match cannot prove it.
 Layout binding uses stable logical keys with a pre-state fingerprint; never
 delete omitted resources or silently overwrite external changes.
+
+**ADR-07 — one bounded advisory round.** Freeze the electorate, quorum,
+required voters, deadline and evidence. Exact independent ballots use a
+strict majority of all eligible voters. One read-only specialist is the
+same mechanism with one voter. No recursive delegation or public discussion
+transcript. A callback lets the owner decide and use the normal executor.
+Ordinary policy revisions also require a separate, scoped enactment; they
+cannot alter protected settings. Recurring objectives have an expiry, maximum
+count and cadence, with missed occurrences coalesced into one.

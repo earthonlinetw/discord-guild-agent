@@ -9,6 +9,7 @@ from pydantic import Field
 
 from .config import Guild
 from .context import Block
+from .council import Council
 from .domain import (
     Blocked,
     Contract,
@@ -31,7 +32,7 @@ from .store import Tx
 
 
 class Ruling(Contract):
-    decision: Literal["approve", "deny", "request_info", "resolve", "retain", "revoke"]
+    decision: Literal["approve", "deny", "request_info", "resolve", "retain", "revoke", "consult"]
     reason: Reason
     evidence_refs: list[Ref] = Field(min_length=1, max_length=12)
     question: Reason | None = None
@@ -105,8 +106,9 @@ def role_action(case: Data, grant: bool) -> Action:
 
 
 class Governance:
-    def __init__(self, runtime: Runtime, scheduler: Scheduler):
+    def __init__(self, runtime: Runtime, scheduler: Scheduler, council: Council):
         self.runtime = runtime
+        self.council = council
         self.effects = runtime.effects
         self.store = runtime.store
         self.cfg = runtime.settings
@@ -243,6 +245,20 @@ class Governance:
             ):
                 raise Blocked("invalid_correction")
             phase = "withdrawn" if answer is None else "submitted"
+            tx.run(
+                """UPDATE proposals SET state='superseded',closed=?,resumed=1 WHERE scope=? AND state='open'""",
+                (tx.now, scope.key),
+            )
+            tx.run(
+                """UPDATE tasks SET cancel_requested=1,state=CASE WHEN state='running'
+                   THEN state ELSE 'cancelled' END WHERE scope=? AND kind='council'
+                   AND state IN ('queued','waiting','running','retry_scheduled')""",
+                (scope.key,),
+            )
+            tx.run(
+                "UPDATE tasks SET state='cancelled' WHERE scope=? AND state='waiting' AND code='council'",
+                (scope.key,),
+            )
             evt = Event(
                 scope=scope,
                 actor=actor,
@@ -334,6 +350,9 @@ class Governance:
             choices = {"approve", "deny", "request_info"}
         else:
             choices = {"resolve", "request_info"}
+        advice = await self.store.read(lambda t: self.council.context(t, w))
+        if g.council and not advice:
+            choices.add("consult")
         grant = g.roles.get(case["role_option"])
         task = {
             "task": w.kind,
@@ -354,7 +373,7 @@ class Governance:
             "Only request_info may include a question, visible to the applicant. "
             "Return exactly one JSON object matching " + pack(Ruling.model_json_schema())
         )
-        reply = await self.runtime.ask(w, prompt, blocks)
+        reply = await self.runtime.ask(w, prompt, [*blocks, *advice])
         try:
             from .domain import unpack
 
@@ -371,6 +390,14 @@ class Governance:
 
         def decide(t: Tx) -> Outcome:
             self._current(t, w, phases)
+            if ruling.decision == "consult":
+                self.council.open(
+                    t,
+                    w,
+                    {"purpose": ruling.reason, "event_refs": ruling.evidence_refs, "seconds": 180},
+                    "consult",
+                )
+                return Outcome("waiting", "council")
             case_id = case["id"]
             v = case["version"] + 1
             phase = {

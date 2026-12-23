@@ -78,6 +78,7 @@ class Runtime:
             "checkpoint": state,
             "effects": receipts,
             "event_refs": list(work.refs),
+            "council_requested": bool(work.payload.get("request_council")),
         }
         blocks = [Block.evidence(s, "task", work.id, goal, 200, True)]
         for event in events:
@@ -93,7 +94,10 @@ class Runtime:
             req = unpack(row["request"])
             if req.get("tool_calls"):
                 blocks.append(Block.turn(s, row["seq"], req, unpack(row["results"])))
-        return blocks, state.get("loaded", [])
+        loaded = list(state.get("loaded", []))
+        if work.payload.get("request_council"):
+            loaded.append("start_council")
+        return blocks, loaded
 
     async def ask(
         self,
@@ -103,10 +107,17 @@ class Runtime:
         *,
         role: Role = "main",
         schemas: list[Data] | None = None,
+        voter: str | None = None,
     ) -> Reply:
         await self.effects.access(work)
         s = work.scope
         cfg = self.settings
+        if voter is not None:
+            if role != "council" or voter not in cfg.guild(s).council or schemas:
+                raise Blocked("delegate_denied")
+            if await self.store.read(lambda tx: tx.controls(work.scope.guild, voter)[0]):
+                raise Blocked("delegate_stopped")
+            s = s.model_copy(update={"agent": voter})
         model = cfg.model(role, s.agent)
         persona = cfg.agents[s.agent]
         request = compile_request(
@@ -174,14 +185,26 @@ class Runtime:
         seq = turn["seq"]
         results = unpack(turn["results"])
         state = await self.store.read(lambda tx: unpack(guard(tx, work)["checkpoint"]))
-        loaded = state.get("loaded", [])
+        loaded = list(state.get("loaded", []))
+        if work.payload.get("request_council"):
+            loaded.append("start_council")
         if state.get("retry_turn") == seq:
             results = results[: state["retry_at"]]
         for i in range(len(results), len(calls)):
             call = calls[i]
             name = call["function"]["name"]
             slot = f"{seq}:{i}"
-            if name in {"skip_response", "defer_task"} and len(calls) > 1:
+            if (
+                name
+                in {
+                    "skip_response",
+                    "defer_task",
+                    "start_council",
+                    "consult_agent",
+                    "propose_policy",
+                }
+                and len(calls) > 1
+            ):
                 result = Result("failed", "terminal_tool_must_be_alone")
             else:
                 result = await self.catalog.execute(work, call, slot, loaded)
@@ -246,6 +269,8 @@ class Runtime:
                 return Outcome("completed", "abstained")
             if result.ok and name == "defer_task":
                 return Outcome("waiting", "deferred")
+            if result.ok and name in {"start_council", "consult_agent", "propose_policy"}:
+                return Outcome("waiting", "council")
         return None
 
     async def _resolve(self, work: Work, content: str) -> Outcome:

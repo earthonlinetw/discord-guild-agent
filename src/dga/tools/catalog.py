@@ -142,6 +142,8 @@ class Catalog:
 
     def permitted(self, work: Work, spec: Spec) -> bool:
         guild = self.settings.guild(work.scope)
+        if spec.group == "council" and (not guild.council or work.kind in {"delegate", "council"}):
+            return False
         if (
             work.kind in {"delegate", "council"}
             or work.payload.get("reply_owner", work.scope.agent) != work.scope.agent
@@ -150,7 +152,8 @@ class Catalog:
         if work.scope.case and spec.group not in {"core", "cases"}:
             return False
         if (
-            spec.group not in {"core", "attention", "memory", "artifacts", "web", "skills", "cases"}
+            spec.group
+            not in {"core", "attention", "memory", "artifacts", "web", "skills", "cases", "council"}
             and spec.name not in guild.tools
         ):
             return False

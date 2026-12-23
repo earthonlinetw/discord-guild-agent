@@ -78,6 +78,16 @@ class Grant(Contract):
     allow_administrator: bool = False
 
 
+class Objective(Contract):
+    key: Name
+    channel_id: Snowflake
+    purpose: Reason
+    every_seconds: int = Field(ge=60, le=31536000)
+    expires_at: str
+    occurrences: int = Field(ge=1, le=365)
+    event: str | None = None
+
+
 class Guild(Contract):
     primary: Name
     agents: list[Name] = Field(min_length=1, max_length=16)
@@ -94,12 +104,26 @@ class Guild(Contract):
         default="Govern this community within explicit delegated authority.", max_length=3000
     )
     council: list[Name] = Field(default_factory=list)
+    required_voters: list[Name] = Field(default_factory=list)
+    objectives: list[Objective] = Field(default_factory=list, max_length=20)
     quorum: int = Field(default=1, ge=1)
     mode: Literal["autonomous", "plan_only", "observe_only"] = "autonomous"
     policy_version: int = Field(default=1, ge=1)
 
     @model_validator(mode="after")
     def consistency(self) -> Self:
+        from .domain import instant
+
+        if not set(self.required_voters) <= set(self.council):
+            raise ValueError("unknown required voter")
+        if len({o.key for o in self.objectives}) != len(self.objectives):
+            raise ValueError("duplicate objective")
+        for obj in self.objectives:
+            instant(obj.expires_at)
+            if obj.channel_id not in self.channels or (
+                obj.event and obj.event not in self.channels[obj.channel_id].events
+            ):
+                raise ValueError("objective outside scope")
         if self.primary not in self.agents or not set(self.council) <= set(self.agents):
             raise ValueError("agent not delegated")
         if len(set(self.council)) != len(self.council) or (
@@ -206,6 +230,8 @@ class Settings(Contract):
                     raise ValueError("missing recovery channel")
                 for agent in guild.agents:
                     persona = self.agents[agent]
+                    if agent != guild.primary and not (persona.bot_token_env or persona.bot_id):
+                        continue  # A purely advisory persona has no Discord client.
                     if not persona.bot_token_env or not persona.bot_id:
                         raise ValueError("missing bot identity")
             for model in self.models.values():

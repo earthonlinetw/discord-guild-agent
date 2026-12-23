@@ -7,18 +7,21 @@ import time
 
 from .attention import Attention
 from .config import Settings
+from .council import Council
 from .domain import Clock
 from .effects import Effects, Transport
 from .governance import Governance
 from .interactions import Interactions
 from .journal import Journal
 from .memory import Memory
+from .objectives import Objectives
 from .providers import Models, Provider
 from .queue import Queue
 from .runtime import Runtime
 from .scheduler import Scheduler
 from .store import Store
 from .tools import attention as attention_tools
+from .tools import skills
 from .tools.catalog import Catalog
 from .tools.discord import DiscordTools
 
@@ -40,8 +43,11 @@ class App:
         self.attention = Attention(self.effects, self.models, self.journal, self.scheduler)
         attention_tools.register(self.catalog, self.scheduler)
         self.memory = Memory(self.runtime)
-        self.cases = Governance(self.runtime, self.scheduler)
+        self.council = Council(self.runtime, self.scheduler)
+        self.cases = Governance(self.runtime, self.scheduler, self.council)
+        self.objectives = Objectives(settings, self.scheduler, self.journal)
         self.discord_tools = DiscordTools(self.catalog)
+        skills.register(self.catalog)
 
     async def open(self, *, create: bool = False) -> None:
         await self.store.open(create=create, mode=self.settings.deployment)
