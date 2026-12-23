@@ -15,7 +15,9 @@ refer to **synthetic** inputs. Nothing here certifies an operator's guild.
   `python -m src.dga demo` is a temporary-database rehearsal with a scripted
   model and simulated Discord retaining the remote write across app instances.
   It interrupts the worker after the grant, not the whole operating system.
-- [ ] 4. Scoped Discord tools, registry parity, layout diff and convergence.
+- [x] 4. Scoped Discord tools, registry inventory, layout diff and convergence.
+  Operational limitations and intentionally narrowed tools are release notes,
+  not a promise that every old signature is still executable.
 - [ ] 5. Structured Council, delegation, policy and measurable objectives.
 - [ ] 6. Public research and versioned artifacts with independent disclosure gates.
 - [ ] 7. Dashboard, composition, cutover runbook, release-gate evidence.
@@ -92,3 +94,13 @@ grant creates a reconciliation obligation. Applicant-visible status is a narrow
 private projection, not the internal decision log or a public fallback. The
 first proactive objective repairs missing trial-review schedules, without
 polling an LLM on healthy state.
+
+**ADR-06 — Discord writes.** Keep discord.py for Gateway and interaction
+acknowledgements. Its internal HTTP retries can span multiple wire attempts.
+Use a fixed-origin single-attempt bot REST adapter for runtime effects instead,
+including explicit guild-only command registration. Recheck actual guild,
+channel, permissions and hierarchy; count wire attempts separately. The
+dashboard never receives the client, token or raw HTTP payload. An unknown
+create without an attributable ID is blocked; a name match cannot prove it.
+Layout binding uses stable logical keys with a pre-state fingerprint; never
+delete omitted resources or silently overwrite external changes.
