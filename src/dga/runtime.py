@@ -282,7 +282,7 @@ class Runtime:
                 message_id = work.payload.get("message_id")
                 result = await self.effects.perform(
                     work,
-                    "answer",
+                    "answer:" + (work.refs[-1] if work.refs else work.id),
                     Action(
                         "reply_message" if message_id else "send_message",
                         work.scope.channel,

@@ -5,16 +5,19 @@ from __future__ import annotations
 import asyncio
 import time
 
+from .attention import Attention
 from .config import Settings
 from .domain import Clock
 from .effects import Effects, Transport
 from .interactions import Interactions
 from .journal import Journal
+from .memory import Memory
 from .providers import Models, Provider
 from .queue import Queue
 from .runtime import Runtime
 from .scheduler import Scheduler
 from .store import Store
+from .tools import attention as attention_tools
 from .tools.catalog import Catalog
 
 
@@ -28,10 +31,13 @@ class App:
         self.effects = Effects(self.queue, transport)
         self.journal = Journal(self.store, settings)
         self.scheduler = Scheduler(self.store, settings)
-        self.models = Models(settings, provider)
+        self.models = Models(settings, provider, clock)
         self.catalog = Catalog(self.effects)
         self.runtime = Runtime(self.effects, self.models, self.catalog)
         self.interactions = Interactions(self.queue)
+        self.attention = Attention(self.effects, self.models, self.journal, self.scheduler)
+        attention_tools.register(self.catalog, self.scheduler)
+        self.memory = Memory(self.runtime)
 
     async def open(self, *, create: bool = False) -> None:
         await self.store.open(create=create, mode=self.settings.deployment)
@@ -41,4 +47,7 @@ class App:
 
     async def tick(self) -> None:
         await self.scheduler.tick()
-        await asyncio.gather(*(self.queue.run_one() for _ in range(self.settings.limits.workers)))
+        await asyncio.gather(
+            self.attention.run_one(),
+            *(self.queue.run_one() for _ in range(self.settings.limits.workers)),
+        )

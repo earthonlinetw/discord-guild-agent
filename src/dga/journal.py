@@ -92,6 +92,23 @@ class Journal:
         channel = self.settings.channel(scope)
         if scope.case or event.source != "gateway":
             raise Blocked("invalid_ingress")
+        if event.kind in {"message.edited", "message.deleted"} and event.message_id:
+            # Retraction must work even if the operator disabled edit/delete
+            # notifications. A duplicate observation must not revoke itself.
+            tx.run(
+                """UPDATE deliveries SET revoked=1,excerpt='',attachments='[]',state='revoked'
+                   WHERE event IN (SELECT id FROM events WHERE guild=? AND channel=?
+                   AND message_id=? AND event_at<=? AND NOT (kind=? AND revision=? AND source_key=?))""",
+                (
+                    scope.guild,
+                    scope.channel,
+                    event.message_id,
+                    event.at,
+                    event.kind,
+                    event.revision,
+                    event.source_key,
+                ),
+            )
         if event.kind not in channel.events and not event.direct and not event.own:
             return None
         limits = self.settings.limits
@@ -107,13 +124,6 @@ class Journal:
         )
         if not fresh or event.own:
             return event_id
-        if event.kind in {"message.edited", "message.deleted"} and event.message_id:
-            tx.run(
-                """UPDATE deliveries SET revoked=1,excerpt='',attachments='[]',state='revoked'
-                   WHERE event IN (SELECT id FROM events WHERE guild=? AND channel=?
-                   AND message_id=? AND id!=? AND event_at<=?)""",
-                (scope.guild, scope.channel, event.message_id, event_id, event.at),
-            )
         for listener in self.listeners:
             listener(tx, event, event_id)
         if event.kind == "message.created" and event.actor:

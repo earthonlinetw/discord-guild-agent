@@ -83,6 +83,8 @@ def guard(tx: Tx, work: Work) -> Data:
         raise Interrupted("cancelled")
     if row["held"]:
         raise Interrupted("paused")
+    if tuple(unpack(row["refs"])) != work.refs:
+        raise Interrupted("new_evidence")
     stop, version = tx.controls(work.scope.guild, work.scope.agent)
     if stop or version != work.control:
         raise Interrupted("stopped")
@@ -99,6 +101,12 @@ def guard(tx: Tx, work: Work) -> Data:
         (wake, work.payload["wake_generation"]),
     ):
         raise Interrupted("wake_invalid")
+    if (watch := work.payload.get("watch")) and not tx.scalar(
+        """SELECT 1 FROM watches WHERE id=? AND generation=? AND NOT cancelled
+           AND expires>? AND scope=?""",
+        (watch, work.payload["generation"], tx.now, work.scope.key),
+    ):
+        raise Interrupted("watch_invalid")
     return row
 
 
@@ -285,7 +293,14 @@ class Queue:
             (work.id,),
         ):
             outcome = Outcome("blocked", "unsettled_effect")
-        elif outcome.state == "completed" and tuple(unpack(row["refs"])) != work.refs:
+        elif outcome.code == "new_evidence" or (
+            outcome.state == "completed" and tuple(unpack(row["refs"])) != work.refs
+        ):
+            tx.run(
+                """UPDATE turns SET done=1 WHERE task=? AND done=0
+                   AND json_type(request,'$.tool_calls') IS NULL""",
+                (work.id,),
+            )
             outcome = Outcome("retry_scheduled", "new_evidence")
         if outcome.state == "retry_scheduled" and work.attempt >= self.settings.limits.runs:
             outcome = Outcome("blocked", "run_budget")

@@ -13,7 +13,7 @@ import httpx
 
 from .config import Model, Settings, credential
 from .context import Request
-from .domain import Blocked, Data, Role, minimize, uid, unpack
+from .domain import Blocked, Clock, Data, Role, minimize, uid, unpack
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,9 +140,10 @@ class ChatCompletions:
 
 
 class Models:
-    def __init__(self, settings: Settings, provider: Provider):
+    def __init__(self, settings: Settings, provider: Provider, clock: Clock = time.time):
         self.settings = settings
         self.provider = provider
+        self.clock = clock
         self._limits: dict[tuple[str, str, str], asyncio.Semaphore] = {}
         self._backoff: dict[tuple[str, str, str], float] = {}
         self.correction: dict[tuple[str, str], float] = {}
@@ -164,7 +165,7 @@ class Models:
         start = time.monotonic()
         try:
             async with self._limits.setdefault(key, asyncio.Semaphore(model.concurrency)):
-                remaining = self._backoff.get(key, 0) - time.monotonic()
+                remaining = self._backoff.get(key, 0) - self.clock()
                 if remaining > 0:
                     raise Blocked("provider_busy", remaining)
                 async with asyncio.timeout(model.timeout):
@@ -177,7 +178,7 @@ class Models:
             err = exc if isinstance(exc, Blocked) else Blocked("provider_unavailable", 2)
             self.health[status_id] = {"model": model.name, "status": err.code}
             if err.retry_after:
-                self._backoff[key] = time.monotonic() + err.retry_after
+                self._backoff[key] = self.clock() + err.retry_after
             raise err from None
         self.health[status_id] = {
             "model": model.name,

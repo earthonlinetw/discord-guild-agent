@@ -86,6 +86,9 @@ class Scheduler:
         if s.case:
             raise Blocked("case_schedule_protected")
         evidence(tx, s, refs)
+        depth = int(work.payload.get("depth", 0)) + int(kind == "reassess")
+        if depth > self.settings.limits.deferrals:
+            raise Blocked("deferral_budget")
         if (
             tx.scalar("SELECT count(*) FROM wakeups WHERE scope=? AND state='scheduled'", (s.key,))
             >= self.settings.limits.schedule_quota
@@ -108,7 +111,13 @@ class Scheduler:
             due,
             purpose,
             priority=priority,
-            payload={"refs": refs, "origin_task": work.id, "root": root, "owner": work.owner},
+            payload={
+                "refs": refs,
+                "origin_task": work.id,
+                "root": root,
+                "owner": work.owner,
+                "depth": depth,
+            },
             task=work.id if kind == "resume" else None,
         )
 
@@ -141,7 +150,11 @@ class Scheduler:
                 priority=row["priority"],
                 owner=payload.get("owner", ""),
                 parent=payload.get("origin_task"),
-                payload={"wake_id": wake, "wake_generation": row["generation"]},
+                payload={
+                    "wake_id": wake,
+                    "wake_generation": row["generation"],
+                    "depth": payload.get("depth", 0),
+                },
             )
         elif kind in self.handlers:
             task = self.handlers[kind](tx, scope, row, payload)

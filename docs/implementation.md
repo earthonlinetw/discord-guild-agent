@@ -10,7 +10,7 @@ refer to **synthetic** inputs. Nothing here certifies an operator's guild.
   and backup rehearsal. Establish an offline CI lane.
 - [x] 1. One durable request, scoped controls, dispatch fence, crash recovery
   (synthetic transport; repeat for live adapter and additional tools).
-- [ ] 2. Direct vs ordinary attention; scheduling; immutable, bounded inference.
+- [x] 2. Direct vs ordinary attention; scheduling; immutable, bounded inference.
 - [ ] 3. Private application → decision → verified role → due review.
 - [ ] 4. Scoped Discord tools, registry parity, layout diff and convergence.
 - [ ] 5. Structured Council, delegation, policy and measurable objectives.
@@ -72,3 +72,11 @@ attribution stay explicit. Only ordinary activity needs a Decision Model.
 production settings. Running CI, replaying an event or opening a dashboard
 must not start a bot or send a provider request. A live acceptance test,
 external model quality evaluation and production restore are separate decisions.
+
+**ADR-04 — scoped snapshots.** The DB stores a canonical occurrence and separate
+delivery data per recipient. A decision claim freezes compatible event IDs;
+subsequent activity cannot silently alter the model input. A direct request
+does not depend on classification. Full serialized UTF-8 bytes plus overhead
+are a conservative fallback budget, not a vendor tokenizer. Include the latest
+complete exchange, task checkpoint and effect ledger before optional narrative.
+No generated free-text summary is authoritative.
